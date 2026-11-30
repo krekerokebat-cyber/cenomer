@@ -1,0 +1,341 @@
+"""Публичное API сайта."""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..db import get_session
+from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoreProduct
+from ..normalize import query_variants
+from ..timeutil import iso, utcnow
+from .serializers import Ctx, load_offers, offer_json, product_card, r
+
+router = APIRouter(prefix="/api")
+
+SORTS = {"relevance", "price_asc", "price_desc", "discount", "savings", "unit_price", "name", "updated"}
+
+
+def _visible():
+    return and_(Product.is_active.is_(True), Product.is_hidden.is_(False), Product.merged_into_id.is_(None))
+
+
+def _like_escape(w: str) -> str:
+    return w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _search_condition(q: str):
+    conds = []
+    for words in query_variants(q):
+        if words:
+            conds.append(and_(*[Product.search_text.like(f"%{_like_escape(w)}%", escape="\\") for w in words]))
+    return or_(*conds) if conds else None
+
+
+@router.get("/health")
+def health(session: Session = Depends(get_session)):
+    session.execute(select(1))
+    return {"status": "ok", "time": iso(utcnow())}
+
+
+@router.get("/meta")
+def meta(session: Session = Depends(get_session)):
+    stores = []
+    for st in session.scalars(select(Store).order_by(Store.id)):
+        active = session.scalar(select(func.count()).select_from(StoreProduct).where(
+            StoreProduct.store_id == st.id, StoreProduct.is_active.is_(True)))
+        last_data = session.scalar(select(func.max(StoreProduct.last_checked_at)).where(
+            StoreProduct.store_id == st.id))
+        running = session.scalar(select(func.count()).select_from(ScrapeRun).where(
+            ScrapeRun.store_id == st.id, ScrapeRun.status == "running"))
+        stores.append({
+            "code": st.code, "name": st.name, "color": st.color, "base_url": st.base_url,
+            "is_enabled": st.is_enabled, "update_interval_minutes": st.update_interval_minutes,
+            "last_success_at": iso(st.last_success_at), "last_data_at": iso(last_data),
+            "last_status": st.last_status, "active_offers": active, "updating_now": bool(running),
+        })
+    counts = dict(session.execute(
+        select(Product.category_id, func.count()).where(_visible()).group_by(Product.category_id)).all())
+    cats = [{"slug": c.slug, "name": c.name, "count": counts.get(c.id, 0)}
+            for c in session.scalars(select(Category).order_by(Category.sort_order))]
+    totals = {
+        "products": session.scalar(select(func.count()).select_from(Product).where(_visible())),
+        "comparable": session.scalar(select(func.count()).select_from(Product).where(
+            _visible(), Product.has_comparison.is_(True))),
+        "offers": session.scalar(select(func.count()).select_from(StoreProduct).where(StoreProduct.is_active.is_(True))),
+        "price_points": session.scalar(select(func.count()).select_from(PriceHistory)),
+    }
+    return {
+        "city": {"slug": settings.city, "name": settings.city_info["name"]},
+        "stores": stores,
+        "categories": cats,
+        "totals": totals,
+        "generated_at": iso(utcnow()),
+    }
+
+
+def _filtered(q: str | None, store: str | None, category: str | None, min_price: float | None,
+              max_price: float | None, min_discount: float | None, compare: bool, session: Session):
+    stmt = select(Product).where(_visible())
+    if q and q.strip():
+        cond = _search_condition(q)
+        if cond is not None:
+            stmt = stmt.where(cond)
+    if store:
+        codes = [c.strip() for c in store.split(",") if c.strip()]
+        if codes:
+            stmt = stmt.where(or_(*[Product.store_mask.like(f"%,{_like_escape(c)},%", escape="\\") for c in codes]))
+    if category:
+        cat = session.scalar(select(Category).where(Category.slug == category))
+        if cat is None:
+            raise HTTPException(404, "Категория не найдена")
+        stmt = stmt.where(Product.category_id == cat.id)
+    if min_price is not None:
+        stmt = stmt.where(Product.best_price >= min_price)
+    if max_price is not None:
+        stmt = stmt.where(Product.best_price <= max_price)
+    if min_discount:
+        stmt = stmt.where(Product.max_discount_pct >= min_discount)
+    if compare:
+        stmt = stmt.where(Product.has_comparison.is_(True))
+    return stmt
+
+
+def _order(stmt, sort: str, q: str | None):
+    nulls_last = lambda col: case((col.is_(None), 1), else_=0)  # noqa: E731
+    if sort == "price_asc":
+        return stmt.order_by(nulls_last(Product.best_price), Product.best_price.asc(), Product.id)
+    if sort == "price_desc":
+        return stmt.order_by(nulls_last(Product.best_price), Product.best_price.desc(), Product.id)
+    if sort == "discount":
+        return stmt.order_by(nulls_last(Product.max_discount_pct), Product.max_discount_pct.desc(), Product.id)
+    if sort == "savings":
+        return stmt.order_by(nulls_last(Product.savings_pct), Product.savings_pct.desc(), Product.id)
+    if sort == "unit_price":
+        return stmt.order_by(nulls_last(Product.best_unit_price), Product.unit_label, Product.best_unit_price, Product.id)
+    if sort == "name":
+        return stmt.order_by(Product.name, Product.id)
+    if sort == "updated":
+        return stmt.order_by(nulls_last(Product.last_price_change_at), Product.last_price_change_at.desc(), Product.id)
+    # relevance: сравнимые и со скидкой выше, затем по цене
+    order = [Product.has_comparison.desc(), Product.active_offers.desc()]
+    if q:
+        words = [w for w in q.lower().split() if w]
+        if words:
+            order.insert(0, case((Product.search_text.like(f" {_like_escape(words[0])}%", escape="\\"), 0), else_=1))
+    return stmt.order_by(*order, nulls_last(Product.max_discount_pct), Product.best_price.asc(), Product.id)
+
+
+@router.get("/products")
+def list_products(
+    q: str | None = None,
+    store: str | None = None,
+    category: str | None = None,
+    min_price: float | None = Query(None, ge=0),
+    max_price: float | None = Query(None, ge=0),
+    min_discount: float | None = Query(None, ge=0, le=100),
+    compare: bool = False,
+    sort: str = "relevance",
+    page: int = Query(1, ge=1, le=10000),
+    page_size: int = Query(24, ge=1, le=60),
+    session: Session = Depends(get_session),
+):
+    if sort not in SORTS:
+        sort = "relevance"
+    stmt = _filtered(q, store, category, min_price, max_price, min_discount, compare, session)
+    total = session.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = list(session.scalars(_order(stmt, sort, q).offset((page - 1) * page_size).limit(page_size)))
+    ctx = Ctx(session)
+    offers = load_offers(session, [p.id for p in rows])
+    return {
+        "items": [product_card(p, offers.get(p.id, []), ctx) for p in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": (total + page_size - 1) // page_size,
+    }
+
+
+@router.get("/suggest")
+def suggest(q: str = Query(..., min_length=1, max_length=100), session: Session = Depends(get_session)):
+    cond = _search_condition(q)
+    if cond is None:
+        return {"items": []}
+    stmt = _order(select(Product).where(_visible(), cond), "relevance", q).limit(8)
+    ctx = Ctx(session)
+    return {"items": [{
+        "id": p.id, "name": p.name, "image_url": p.image_url, "best_price": r(p.best_price),
+        "best_store": ctx.store_code(p.best_store_id), "has_comparison": p.has_comparison,
+        "size_text": p.size_text,
+    } for p in session.scalars(stmt)]}
+
+
+@router.get("/products/{product_id}")
+def product_detail(product_id: int, session: Session = Depends(get_session)):
+    p = session.get(Product, product_id)
+    if p is None or p.is_hidden:
+        raise HTTPException(404, "Товар не найден")
+    if p.merged_into_id:
+        target = session.get(Product, p.merged_into_id)
+        hops = 0
+        while target is not None and target.merged_into_id and hops < 5:
+            target = session.get(Product, target.merged_into_id)
+            hops += 1
+        if target is not None:
+            return {"merged_into": target.id}
+    ctx = Ctx(session)
+    offers = list(session.scalars(select(StoreProduct).where(StoreProduct.product_id == p.id)))
+    card = product_card(p, offers, ctx)
+    card["offers_all"] = [offer_json(o, ctx, full=True) for o in
+                          sorted(offers, key=lambda o: (not o.is_active, o.price or 0))]
+    card["is_active"] = p.is_active
+    card["barcode"] = p.barcode
+    card["last_price_change_at"] = iso(p.last_price_change_at)
+    ids = [o.id for o in offers]
+    episodes = []
+    if ids:
+        for ep in session.scalars(select(DiscountEpisode).where(DiscountEpisode.store_product_id.in_(ids))
+                                  .order_by(DiscountEpisode.started_at.desc()).limit(60)):
+            sp = next(o for o in offers if o.id == ep.store_product_id)
+            st = ctx.stores.get(sp.store_id)
+            episodes.append({
+                "store": st.code if st else None, "store_name": st.name if st else None,
+                "started_at": iso(ep.started_at), "ended_at": iso(ep.ended_at),
+                "last_seen_at": iso(ep.last_seen_at), "price": r(ep.price), "old_price": r(ep.old_price),
+                "discount_pct": r(ep.discount_pct, 1), "label": ep.label, "valid_until": iso(ep.valid_until),
+            })
+    card["discount_history"] = episodes
+    # Статистика по истории: минимум/максимум за всё время наблюдения
+    if ids:
+        mn, mx, first = session.execute(select(func.min(PriceHistory.price), func.max(PriceHistory.price),
+                                               func.min(PriceHistory.recorded_at))
+                                        .where(PriceHistory.store_product_id.in_(ids),
+                                               PriceHistory.price.is_not(None))).one()
+        changes, last_change = session.execute(
+            select(func.count(), func.max(PriceHistory.recorded_at)).where(
+                PriceHistory.store_product_id.in_(ids), PriceHistory.event.in_(("price", "discount")))).one()
+        card["history_stats"] = {"min_price": r(mn), "max_price": r(mx), "since": iso(first),
+                                 "changes": changes, "last_change_at": iso(last_change)}
+    return card
+
+
+@router.get("/products/{product_id}/history")
+def product_history(product_id: int, days: int = Query(90, ge=1, le=3650), session: Session = Depends(get_session)):
+    p = session.get(Product, product_id)
+    if p is None:
+        raise HTTPException(404, "Товар не найден")
+    ctx = Ctx(session)
+    now = utcnow()
+    since = now - timedelta(days=days)
+    series = []
+    for sp in session.scalars(select(StoreProduct).where(StoreProduct.product_id == p.id)):
+        pts = list(session.scalars(select(PriceHistory).where(
+            PriceHistory.store_product_id == sp.id, PriceHistory.recorded_at >= since)
+            .order_by(PriceHistory.recorded_at)))
+        before = session.scalar(select(PriceHistory).where(
+            PriceHistory.store_product_id == sp.id, PriceHistory.recorded_at < since)
+            .order_by(PriceHistory.recorded_at.desc()).limit(1))
+        points = []
+        if before is not None:
+            points.append({"t": iso(since), "price": r(before.price), "old_price": r(before.old_price),
+                           "available": before.is_available, "event": "carry"})
+        for h in pts:
+            points.append({"t": iso(h.recorded_at), "price": r(h.price), "old_price": r(h.old_price),
+                           "available": h.is_available, "event": h.event})
+        if not points:
+            continue
+        st = ctx.stores.get(sp.store_id)
+        series.append({
+            "offer_id": sp.id, "store": st.code if st else None, "store_name": st.name if st else None,
+            "color": st.color if st else None, "is_active": sp.is_active,
+            "last_checked_at": iso(sp.last_checked_at), "points": points,
+        })
+    return {"from": iso(since), "to": iso(now), "series": series}
+
+
+@router.get("/deals")
+def deals(kind: str = Query("cheaper_elsewhere"), limit: int = Query(12, ge=1, le=48),
+          category: str | None = None, session: Session = Depends(get_session)):
+    ctx = Ctx(session)
+    # в подборки попадают только товары, которые сейчас можно купить хотя бы в одном магазине
+    in_stock = select(StoreProduct.id).where(
+        StoreProduct.product_id == Product.id, StoreProduct.is_active.is_(True),
+        or_(StoreProduct.is_available.is_(None), StoreProduct.is_available.is_(True))).exists()
+    base = select(Product).where(_visible(), in_stock)
+    if category:
+        cat = session.scalar(select(Category).where(Category.slug == category))
+        if cat is not None:
+            base = base.where(Product.category_id == cat.id)
+    extra: dict[int, dict] = {}
+    if kind == "cheaper_elsewhere":
+        rows = list(session.scalars(base.where(Product.has_comparison.is_(True), Product.savings_pct >= 1)
+                                    .order_by(Product.savings_pct.desc(), Product.id).limit(limit)))
+    elif kind == "discounts":
+        rows = list(session.scalars(base.where(Product.max_discount_pct.is_not(None),
+                                               Product.is_markdown.is_(False))
+                                    .order_by(Product.max_discount_pct.desc(), Product.id).limit(limit)))
+    elif kind == "price_drops":
+        rows, extra = _price_drops(session, base, limit)
+    else:
+        raise HTTPException(400, "Неизвестный тип подборки")
+    offers = load_offers(session, [p.id for p in rows])
+    items = []
+    for p in rows:
+        card = product_card(p, offers.get(p.id, []), ctx)
+        card.update(extra.get(p.id, {}))
+        items.append(card)
+    return {"kind": kind, "items": items}
+
+
+def _price_drops(session: Session, base, limit: int):
+    """Товары по минимальной цене за всё время наблюдения после недавнего снижения."""
+    since = utcnow() - timedelta(days=30)
+    changed = select(PriceHistory.store_product_id).where(
+        PriceHistory.event == "price", PriceHistory.recorded_at >= since).distinct()
+    sps = {sp.id: sp for sp in session.scalars(select(StoreProduct).where(
+        StoreProduct.id.in_(changed), StoreProduct.is_active.is_(True), StoreProduct.is_markdown.is_(False)))}
+    if not sps:
+        return [], {}
+    hist: dict[int, list[PriceHistory]] = defaultdict(list)
+    for h in session.scalars(select(PriceHistory).where(PriceHistory.store_product_id.in_(list(sps)))
+                             .order_by(PriceHistory.recorded_at)):
+        if h.price is not None:
+            hist[h.store_product_id].append(h)
+    best: dict[int, dict] = {}
+    for sid, pts in hist.items():
+        sp = sps[sid]
+        cur = sp.price
+        if cur is None or len(pts) < 2:
+            continue
+        idx = len(pts) - 1
+        while idx >= 0 and abs(pts[idx].price - cur) < 0.005:
+            idx -= 1
+        if idx < 0:
+            continue
+        prev = pts[idx].price
+        changed_at = pts[idx + 1].recorded_at if idx + 1 < len(pts) else sp.last_changed_at
+        if prev <= cur or cur > min(h.price for h in pts) + 0.005:
+            continue
+        drop = (prev - cur) / prev * 100
+        if drop < 3 or changed_at is None or changed_at < since:
+            continue
+        cur_best = best.get(sp.product_id)
+        if cur_best is None or drop > cur_best["drop_pct"]:
+            best[sp.product_id] = {"drop_pct": round(drop, 1), "previous_price": r(prev),
+                                   "dropped_at": iso(changed_at), "drop_store": sp.store_id}
+    if not best:
+        return [], {}
+    rows = list(session.scalars(base.where(Product.id.in_(list(best)))))
+    rows.sort(key=lambda p: -best[p.id]["drop_pct"])
+    rows = rows[:limit]
+    ctx = Ctx(session)
+    extra = {}
+    for p in rows:
+        b = dict(best[p.id])
+        b["drop_store"] = ctx.store_code(b["drop_store"])
+        extra[p.id] = b
+    return rows, extra

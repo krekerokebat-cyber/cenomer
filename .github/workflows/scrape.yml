@@ -1,0 +1,66 @@
+# Сбор цен по расписанию на бесплатных серверах GitHub Actions.
+# Каждый проход: собрать магазины, у которых подошёл интервал (Magnum — 60 мин, Arbuz — 180 мин,
+# меняются в админ-панели), выполнить ручные запуски из админки и завершиться.
+# Нужен секрет репозитория DATABASE_URL (Settings → Secrets and variables → Actions).
+name: Сбор цен
+
+on:
+  schedule:
+    - cron: "17 * * * *"  # раз в час (время UTC); GitHub может запускать с опозданием на несколько минут
+  workflow_dispatch:       # ручной запуск: вкладка Actions → «Сбор цен» → Run workflow (или кнопка в админке)
+
+permissions:
+  contents: write  # только для служебного коммита раз в ~45 дней (см. последний шаг)
+
+concurrency:
+  group: scrape
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SCHEDULER_MODE: external
+      EXTERNAL_TICK_MINUTES: "60"
+      CITY: almaty
+      MAGNUM_INTERVAL_MIN: "60"
+      ARBUZ_INTERVAL_MIN: "180"
+      LOG_LEVEL: INFO
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Установка зависимостей
+        run: pip install -r backend/requirements.txt
+
+      - name: Проверка настроек
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Не задан секрет DATABASE_URL: Settings → Secrets and variables → Actions → New repository secret"
+            exit 1
+          fi
+
+      - name: Сбор
+        working-directory: backend
+        run: python -m app.worker --once --max-minutes 40
+
+      # GitHub отключает расписание в публичном репозитории, если в нём 60 дней не было изменений.
+      # Раз в ~45 дней делается пустой служебный коммит, чтобы сбор не остановился.
+      - name: Поддержание расписания
+        if: always() && github.event_name == 'schedule'
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Служебный коммит: расписание сбора активно"
+            git push
+          fi

@@ -1,0 +1,34 @@
+# Сайт и админ-панель на бесплатном тарифе Render (Blueprint: New → Blueprint → этот репозиторий).
+# Сбор цен здесь не выполняется — его делает GitHub Actions (.github/workflows/scrape.yml),
+# поэтому засыпание бесплатного сайта без посетителей на обновление данных не влияет.
+services:
+  - type: web
+    name: cenomer
+    runtime: python
+    plan: free
+    region: frankfurt  # ближайший к Казахстану регион Render; базу Neon создайте тоже во Франкфурте
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DATABASE_URL
+        sync: false          # строка подключения Neon — вводится при создании
+      - key: ADMIN_PASSWORD
+        sync: false          # пароль админ-панели — придумайте и введите при создании
+      - key: SECRET_KEY
+        generateValue: true  # случайный ключ подписи сессий, Render создаст сам
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: SCHEDULER_MODE
+        value: external
+      - key: EXTERNAL_TICK_MINUTES
+        value: "60"
+      - key: CITY
+        value: almaty
+      - key: MAGNUM_INTERVAL_MIN
+        value: "60"
+      - key: ARBUZ_INTERVAL_MIN
+        value: "180"

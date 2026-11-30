@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0a0c">
+  <meta name="description" content="Сравнение цен в магазинах Magnum и Arbuz: где дешевле, текущие скидки и история цен.">
+  <title>Ценомер — сравнение цен в Magnum и Arbuz</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/app.css">
+</head>
+<body>
+  <header class="header">
+    <div class="container header__inner">
+      <a href="/" class="logo" data-link aria-label="Ценомер — на главную">
+        <span class="logo__mark" id="logo-mark"></span><span class="word">Ценомер</span>
+      </a>
+      <nav class="nav" aria-label="Основная навигация">
+        <a href="/catalog" data-link data-nav="catalog">Каталог</a>
+        <a href="/catalog?compare=1&amp;sort=savings" data-link data-nav="compare">Сравнение</a>
+        <a href="/catalog?sort=discount&amp;min_discount=1" data-link data-nav="discounts">Скидки</a>
+      </nav>
+      <div class="header__search" id="header-search"></div>
+      <div class="header__meta" id="header-meta"></div>
+    </div>
+  </header>
+
+  <main id="app" tabindex="-1"></main>
+
+  <footer class="footer">
+    <div class="container footer__inner">
+      <div>
+        <p style="color:var(--text);font-weight:600">Ценомер</p>
+        <p>Мониторинг и сравнение цен в магазинах Казахстана.</p>
+      </div>
+      <div id="footer-notes">
+        <p>Цены собираются автоматически с сайтов магазинов и показываются с точным временем последней проверки. Цена на кассе может отличаться — перед покупкой уточняйте её в магазине.</p>
+        <p>Magnum публикует на сайте только акционные товары, поэтому для Magnum доступны цены участвующих в акциях позиций. Arbuz — полный онлайн-каталог.</p>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>

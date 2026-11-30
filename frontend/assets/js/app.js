@@ -1,0 +1,663 @@
+// Ценомер — клиентское приложение (главная, каталог, карточка товара).
+import { api, esc, money, pct, unitPrice, dateTime, dateShort, dateYear, relTime, plural, debounce, icons, num } from './lib.js';
+import { renderPriceChart, historyTable } from './chart.js';
+
+const app = document.getElementById('app');
+const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null };
+
+document.getElementById('logo-mark').innerHTML = icons.logo;
+
+// ------------------------------------------------------------------ данные
+async function getMeta(force = false) {
+  if (!force && state.meta && Date.now() - state.metaAt < 60000) return state.meta;
+  state.meta = await api('/api/meta');
+  state.metaAt = Date.now();
+  renderHeaderMeta();
+  return state.meta;
+}
+const storeInfo = (code) => (state.meta ? state.meta.stores.find((s) => s.code === code) : null);
+const storeName = (code) => (storeInfo(code) || {}).name || code;
+
+function latestUpdate(meta) {
+  let best = null;
+  for (const s of meta.stores) if (s.last_data_at && (!best || s.last_data_at > best)) best = s.last_data_at;
+  return best;
+}
+
+function renderHeaderMeta() {
+  const box = document.getElementById('header-meta');
+  const m = state.meta;
+  if (!m) return;
+  const busy = m.stores.some((s) => s.updating_now);
+  const last = latestUpdate(m);
+  box.innerHTML = `
+    <span class="city-chip" title="Цены для города ${esc(m.city.name)}">${icons.pin}<span>${esc(m.city.name)}</span></span>
+    <span style="display:inline-flex;align-items:center;gap:8px" title="${last ? 'Последнее успешное получение данных: ' + esc(dateTime(last)) : ''}">
+      <i class="live-dot ${busy ? 'is-busy' : last ? '' : 'is-stale'}"></i>
+      ${busy ? 'идёт обновление' : last ? 'обновлено ' + esc(relTime(last)) : 'нет данных'}
+    </span>`;
+}
+
+// ------------------------------------------------------------------ роутер
+function navigate(url, { replace = false } = {}) {
+  if (replace) history.replaceState({}, '', url);
+  else history.pushState({}, '', url);
+  route();
+}
+
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-link]');
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || a.target === '_blank') return;
+  e.preventDefault();
+  navigate(a.getAttribute('href'));
+});
+window.addEventListener('popstate', route);
+
+// Подмена битых картинок
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (img.tagName === 'IMG' && img.dataset.fallback !== 'done') {
+    img.dataset.fallback = 'done';
+    const span = document.createElement('span');
+    span.className = 'noimg';
+    span.textContent = 'Нет фото';
+    img.replaceWith(span);
+  }
+}, true);
+
+function setNav() {
+  const p = location.pathname;
+  const qs = new URLSearchParams(location.search);
+  let key = null;
+  if (p === '/catalog') key = qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('is-active', a.dataset.nav === key));
+}
+
+async function route() {
+  state.cleanup.forEach((f) => { try { f(); } catch { /* */ } });
+  state.cleanup = [];
+  const path = location.pathname;
+  if (state.lastPath !== path) window.scrollTo(0, 0);
+  state.lastPath = path;
+  setNav();
+  const hs = document.getElementById('header-search');
+  hs.style.visibility = path === '/' ? 'hidden' : 'visible';
+  if (!hs.dataset.mounted) { mountSearch(hs, {}); hs.dataset.mounted = '1'; }
+  syncHeaderSearch();
+  try {
+    if (path === '/') return await viewHome();
+    if (path === '/catalog') return await viewCatalog();
+    const m = path.match(/^\/product\/(\d+)\/?$/);
+    if (m) return await viewProduct(Number(m[1]));
+    return viewNotFound();
+  } catch (err) {
+    app.innerHTML = `<div class="container page"><div class="error-box"><div class="empty__title">Не удалось загрузить данные</div><p>${esc(err.message)}</p><button class="btn" onclick="location.reload()">Обновить страницу</button></div></div>`;
+  }
+}
+
+function syncHeaderSearch() {
+  const input = document.querySelector('#header-search input');
+  if (!input) return;
+  input.value = location.pathname === '/catalog' ? new URLSearchParams(location.search).get('q') || '' : '';
+  input.dispatchEvent(new Event('sync'));
+}
+
+// ------------------------------------------------------------------ поиск с подсказками
+function mountSearch(container, { hero = false, value = '' } = {}) {
+  container.innerHTML = `
+    <form class="search ${hero ? 'search--hero' : ''}" role="search" autocomplete="off">
+      <div class="search__box">
+        ${icons.search}
+        <input type="search" name="q" maxlength="100" placeholder="${hero ? 'Найти товар или бренд — например, «молоко Adal»' : 'Поиск товаров и брендов'}" aria-label="Поиск товаров" value="${esc(value)}">
+        <button type="button" class="search__clear" aria-label="Очистить">${icons.close}</button>
+        ${hero ? '<button class="btn btn--primary" type="submit" style="height:42px">Найти</button>' : ''}
+      </div>
+      <div class="search__suggest" role="listbox"></div>
+    </form>`;
+  const form = container.querySelector('form');
+  const input = form.querySelector('input');
+  const clear = form.querySelector('.search__clear');
+  const box = form.querySelector('.search__suggest');
+  let items = [];
+  let active = -1;
+  let seq = 0;
+
+  const close = () => { box.classList.remove('is-open'); active = -1; };
+  const toggleClear = () => clear.classList.toggle('is-visible', !!input.value);
+  const render = (q) => {
+    if (!items.length) {
+      box.innerHTML = `<div class="suggest-item" style="cursor:default;color:var(--text-3)">Ничего не найдено по запросу «${esc(q)}»</div>`;
+    } else {
+      box.innerHTML = items.map((it, i) => `
+        <a class="suggest-item ${i === active ? 'is-active' : ''}" href="/product/${it.id}" data-link role="option">
+          <span class="suggest-item__img">${it.image_url ? `<img src="${esc(it.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
+          <span class="suggest-item__name">${esc(it.name)}<small>${it.has_comparison ? 'Есть в нескольких магазинах' : esc(storeName(it.best_store))}</small></span>
+          <span class="suggest-item__price num">${it.has_comparison ? 'от ' : ''}${money(it.best_price)}</span>
+        </a>`).join('') + `<a class="suggest-all" href="/catalog?q=${encodeURIComponent(q)}" data-link>Все результаты по запросу «${esc(q)}»</a>`;
+    }
+    box.classList.add('is-open');
+  };
+  const load = debounce(async () => {
+    const q = input.value.trim();
+    if (q.length < 2) { close(); return; }
+    const my = ++seq;
+    try {
+      const res = await api(`/api/suggest?q=${encodeURIComponent(q)}`);
+      if (my !== seq) return;
+      items = res.items;
+      active = -1;
+      render(q);
+    } catch { close(); }
+  }, 170);
+
+  input.addEventListener('input', () => { toggleClear(); load(); });
+  input.addEventListener('sync', toggleClear);
+  input.addEventListener('focus', () => { if (items.length && input.value.trim().length >= 2) box.classList.add('is-open'); });
+  input.addEventListener('keydown', (e) => {
+    if (!box.classList.contains('is-open')) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = items.length;
+      if (!n) return;
+      active = e.key === 'ArrowDown' ? (active + 1) % n : (active - 1 + n) % n;
+      render(input.value.trim());
+    } else if (e.key === 'Escape') {
+      close();
+    } else if (e.key === 'Enter' && active >= 0 && items[active]) {
+      e.preventDefault();
+      close();
+      navigate(`/product/${items[active].id}`);
+    }
+  });
+  clear.addEventListener('click', () => { input.value = ''; toggleClear(); close(); input.focus(); });
+  box.addEventListener('click', (e) => { if (e.target.closest('a')) close(); });
+  document.addEventListener('click', (e) => { if (!form.contains(e.target)) close(); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    close();
+    const q = input.value.trim();
+    navigate(q ? `/catalog?q=${encodeURIComponent(q)}` : '/catalog');
+    input.blur();
+  });
+  toggleClear();
+}
+
+// ------------------------------------------------------------------ карточка товара в сетке
+function cardHTML(p, extra = {}) {
+  const offers = (p.offers || []).filter((o) => o.price != null);
+  const best = offers.find((o) => o.store === p.best_store) || offers[0];
+  const badges = [];
+  if (p.max_discount_pct) badges.push(`<span class="badge badge--accent">−${pct(p.max_discount_pct)}</span>`);
+  if (extra.drop_pct) badges.push(`<span class="badge badge--muted">↓ цена ${pct(extra.drop_pct)}</span>`);
+  const img = p.image_url
+    ? `<img src="${esc(p.image_url)}" alt="${esc(p.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : '<span class="noimg">Нет фото</span>';
+  const metaBits = [];
+  if (p.size_text) metaBits.push(esc(p.size_text));
+  if (p.unit_price && p.unit_label) metaBits.push(`<span class="num">${unitPrice(p.unit_price, p.unit_label)}</span>`);
+
+  let prices = '';
+  if (offers.length >= 2) {
+    prices = offers.map((o) => `
+      <div class="offer-line ${o.store === p.best_store ? 'is-best' : 'is-worse'}">
+        <span class="offer-line__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}</span>
+        <span class="offer-line__price num">${o.old_price ? `<s>${money(o.old_price)}</s>` : ''}${money(o.price)}</span>
+      </div>`).join('');
+    prices += p.savings_abs > 0
+      ? `<div class="pcard__save"><span>Выгоднее в ${esc(storeName(p.best_store))}</span><b class="num">−${money(p.savings_abs)} · ${pct(p.savings_pct)}</b></div>`
+      : '<div class="pcard__save"><span>Цена одинаковая</span></div>';
+  } else if (best) {
+    prices = `
+      <div class="pcard__price-main"><b class="num">${money(best.price)}</b>${best.old_price ? `<s class="num">${money(best.old_price)}</s>` : ''}</div>
+      <div class="pcard__meta"><span class="store-tag"><i class="store-dot" style="background:${esc(best.store_color)}"></i>${esc(best.store_name)}</span>
+      ${best.promo_ends ? `<span>акция до ${esc(dateShort(best.promo_ends))}</span>` : ''}
+      ${best.is_available === false ? '<span>нет в наличии</span>' : ''}</div>`;
+    if (extra.previous_price) prices += `<div class="pcard__save"><span>Было ${money(extra.previous_price)}</span><b class="num">${esc(dateShort(extra.dropped_at))}</b></div>`;
+  }
+  return `
+    <a class="pcard" href="/product/${p.id}" data-link>
+      <div class="pcard__media">${img}<div class="pcard__badges">${badges.join('')}</div></div>
+      <div class="pcard__body">
+        <div class="pcard__name">${esc(p.name)}</div>
+        ${metaBits.length ? `<div class="pcard__meta">${metaBits.join('<span>·</span>')}</div>` : ''}
+        <div class="pcard__prices">${prices}</div>
+      </div>
+    </a>`;
+}
+
+const skeletons = (n) => Array.from({ length: n }, () => '<div class="skeleton skel-card"></div>').join('');
+
+// ------------------------------------------------------------------ главная
+async function viewHome() {
+  document.title = 'Ценомер — сравнение цен в Magnum и Arbuz';
+  app.innerHTML = `<div class="page"><div class="container"><div class="hero"><div class="skeleton" style="height:320px"></div></div></div></div>`;
+  const meta = await getMeta(true);
+  const last = latestUpdate(meta);
+  const busy = meta.stores.some((s) => s.updating_now);
+  const topCats = [...meta.categories].filter((c) => c.count > 0).sort((a, b) => b.count - a.count).slice(0, 8);
+  const storeDesc = {
+    magnum: 'Акционные предложения с сайта magnum.kz',
+    arbuz: 'Полный онлайн-каталог arbuz.kz',
+  };
+  app.innerHTML = `
+    <div class="page">
+      <div class="container">
+        <section class="hero">
+          <span class="hero__eyebrow"><i class="live-dot ${busy ? 'is-busy' : last ? '' : 'is-stale'}"></i>
+            ${busy ? 'Сейчас идёт обновление цен' : last ? `Цены обновлены ${esc(relTime(last))}` : 'Данные ещё не собраны'} · ${esc(meta.city.name)}</span>
+          <h1 class="hero__title">Узнайте, где <em>дешевле</em>, прежде чем идти за покупками</h1>
+          <p class="hero__lead">Сравниваем цены Magnum и Arbuz, следим за скидками и показываем, как менялась цена каждого товара.</p>
+          <div class="hero__search" id="hero-search"></div>
+          <div class="hero__cats">${topCats.map((c) => `<a class="chip" href="/catalog?category=${c.slug}" data-link>${esc(c.name)} <small class="num">${num(c.count)}</small></a>`).join('')}</div>
+        </section>
+
+        <div class="stats-row">
+          <div class="stat"><div class="stat__value num">${num(meta.totals.products)}</div><div class="stat__label">товаров в базе</div></div>
+          <div class="stat"><div class="stat__value num">${num(meta.totals.comparable)}</div><div class="stat__label">можно сравнить между магазинами</div></div>
+          <div class="stat"><div class="stat__value num">${num(meta.totals.offers)}</div><div class="stat__label">актуальных цен</div></div>
+          <div class="stat"><div class="stat__value num">${num(meta.totals.price_points)}</div><div class="stat__label">записей в истории цен</div></div>
+        </div>
+        <div class="stores-row">${meta.stores.map((s) => `
+          <div class="card store-card">
+            <div class="store-card__mark" style="background:${esc(s.color)}">${esc(s.name[0])}</div>
+            <div class="store-card__body">
+              <div class="store-card__title">${esc(s.name)}
+                ${s.updating_now ? '<span class="badge badge--warn">обновляется</span>' : s.last_status === 'failed' ? '<span class="badge badge--err">ошибка обновления</span>' : ''}</div>
+              <div class="store-card__desc">${esc(storeDesc[s.code] || s.base_url)} · ${num(s.active_offers)} ${plural(s.active_offers, 'позиция', 'позиции', 'позиций')}</div>
+              <div class="store-card__upd"><i class="live-dot ${s.last_data_at ? '' : 'is-stale'}"></i>
+                ${s.last_success_at ? `Обновлено ${esc(dateTime(s.last_success_at))}` : s.last_data_at ? `Данные получены ${esc(dateTime(s.last_data_at))}` : 'Ещё не обновлялся'}</div>
+              <div class="store-card__upd faint">Автоматическая проверка каждые ${num(s.update_interval_minutes)} мин</div>
+            </div>
+          </div>`).join('')}</div>
+
+        ${dealSection('cheaper_elsewhere', 'Выгоднее в другом магазине', 'Одинаковые товары, которые сейчас заметно дешевле в одном из магазинов', '/catalog?compare=1&sort=savings')}
+        ${dealSection('discounts', 'Самые большие скидки', 'Текущие скидки от старой цены магазина', '/catalog?sort=discount&min_discount=1')}
+        ${dealSection('price_drops', 'Самые низкие цены', 'Товары, цена которых недавно снизилась и сейчас минимальна за всё время наблюдения', '/catalog?sort=updated')}
+
+        <section class="section">
+          <div class="section__head"><div><h2 class="section__title">Категории</h2></div><a class="link-more" href="/catalog" data-link>Весь каталог ${icons.arrow}</a></div>
+          <div class="cats">${meta.categories.filter((c) => c.count > 0).map((c) => `
+            <a class="cat-tile" href="/catalog?category=${c.slug}" data-link><span>${esc(c.name)}</span><small>${num(c.count)}</small></a>`).join('')}</div>
+        </section>
+      </div>
+    </div>`;
+  mountSearch(document.getElementById('hero-search'), { hero: true });
+  for (const kind of ['cheaper_elsewhere', 'discounts', 'price_drops']) loadDeals(kind);
+}
+
+function dealSection(kind, title, sub, more) {
+  return `
+    <section class="section" id="deal-${kind}">
+      <div class="section__head">
+        <div><h2 class="section__title">${esc(title)}</h2><p class="section__sub">${esc(sub)}</p></div>
+        <a class="link-more" href="${more}" data-link>Смотреть все ${icons.arrow}</a>
+      </div>
+      <div class="grid">${skeletons(4)}</div>
+    </section>`;
+}
+
+async function loadDeals(kind) {
+  const sec = document.getElementById(`deal-${kind}`);
+  if (!sec) return;
+  const grid = sec.querySelector('.grid');
+  try {
+    const res = await api(`/api/deals?kind=${kind}&limit=8`);
+    if (!res.items.length) {
+      const msg = kind === 'price_drops'
+        ? 'История цен только начала накапливаться. Как только цены начнут снижаться, такие товары появятся здесь — данные обновляются автоматически.'
+        : kind === 'cheaper_elsewhere'
+          ? 'Пока не найдено одинаковых товаров с разной ценой. Список обновится после следующего сбора данных.'
+          : 'Сейчас нет товаров со скидкой.';
+      grid.outerHTML = `<div class="notice">${icons.info}<span>${esc(msg)}</span></div>`;
+      return;
+    }
+    grid.innerHTML = res.items.map((p) => cardHTML(p, p)).join('');
+  } catch (e) {
+    grid.outerHTML = `<div class="notice">${icons.info}<span>Не удалось загрузить подборку: ${esc(e.message)}</span></div>`;
+  }
+}
+
+// ------------------------------------------------------------------ каталог
+const SORT_LABELS = {
+  relevance: 'Рекомендуемые', price_asc: 'Сначала дешёвые', price_desc: 'Сначала дорогие',
+  discount: 'По размеру скидки', savings: 'По экономии', unit_price: 'По цене за кг / л', updated: 'Недавно изменились',
+};
+
+function readFilters() {
+  const q = new URLSearchParams(location.search);
+  return {
+    q: q.get('q') || '',
+    store: (q.get('store') || '').split(',').filter(Boolean),
+    category: q.get('category') || '',
+    min_price: q.get('min_price') || '',
+    max_price: q.get('max_price') || '',
+    min_discount: q.get('min_discount') || '',
+    compare: q.get('compare') === '1',
+    sort: q.get('sort') || 'relevance',
+  };
+}
+
+function filtersToQuery(f) {
+  const q = new URLSearchParams();
+  if (f.q) q.set('q', f.q);
+  if (f.store.length) q.set('store', f.store.join(','));
+  if (f.category) q.set('category', f.category);
+  if (f.min_price) q.set('min_price', f.min_price);
+  if (f.max_price) q.set('max_price', f.max_price);
+  if (f.min_discount) q.set('min_discount', f.min_discount);
+  if (f.compare) q.set('compare', '1');
+  if (f.sort && f.sort !== 'relevance') q.set('sort', f.sort);
+  return q.toString();
+}
+
+async function viewCatalog() {
+  const meta = await getMeta();
+  const f = readFilters();
+  const cat = meta.categories.find((c) => c.slug === f.category);
+  let title = 'Каталог';
+  if (f.q) title = `Результаты по запросу «${f.q}»`;
+  else if (cat) title = cat.name;
+  else if (f.compare) title = 'Сравнение цен';
+  else if (f.sort === 'discount' && f.min_discount) title = 'Товары со скидкой';
+  document.title = `${title} — Ценомер`;
+
+  const discOpts = [['', 'Любая'], ['10', 'от 10%'], ['25', 'от 25%'], ['50', 'от 50%']];
+  app.innerHTML = `
+    <div class="page"><div class="container">
+      <div class="catalog">
+        <aside class="filters" id="filters" aria-label="Фильтры">
+          <div class="filters__close" style="justify-content:space-between;align-items:center">
+            <b>Фильтры</b><button class="btn btn--ghost btn--sm" id="filters-close" aria-label="Закрыть">${icons.close}</button></div>
+          <div>
+            <h3 class="filter__title">Магазины</h3>
+            ${meta.stores.map((s) => `
+              <label class="check"><input type="checkbox" value="${s.code}" data-f="store" ${f.store.includes(s.code) ? 'checked' : ''}>
+              <span class="store-tag" style="color:inherit"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>
+              <small class="faint num" style="margin-left:auto">${num(s.active_offers)}</small></label>`).join('')}
+          </div>
+          <label class="toggle"><span>Только есть в нескольких магазинах</span><input type="checkbox" data-f="compare" ${f.compare ? 'checked' : ''}></label>
+          <div>
+            <h3 class="filter__title">Скидка</h3>
+            <div class="seg" id="seg-discount">${discOpts.map(([v, l]) => `<button type="button" data-v="${v}" class="${(f.min_discount || '') === v || (v === '' && !f.min_discount) ? 'is-active' : ''}">${l}</button>`).join('')}</div>
+          </div>
+          <div>
+            <h3 class="filter__title">Цена, ₸</h3>
+            <div class="range"><input class="input num" inputmode="numeric" placeholder="от" data-f="min_price" value="${esc(f.min_price)}"><span class="faint">—</span><input class="input num" inputmode="numeric" placeholder="до" data-f="max_price" value="${esc(f.max_price)}"></div>
+          </div>
+          <div>
+            <h3 class="filter__title">Категории</h3>
+            <div class="filter__list">
+              <div class="filter-opt ${!f.category ? 'is-active' : ''}" data-cat="">Все категории</div>
+              ${meta.categories.filter((c) => c.count > 0).map((c) => `<div class="filter-opt ${f.category === c.slug ? 'is-active' : ''}" data-cat="${c.slug}"><span>${esc(c.name)}</span><small class="num">${num(c.count)}</small></div>`).join('')}
+            </div>
+          </div>
+          <button class="btn btn--ghost btn--sm" id="reset-filters" type="button">Сбросить фильтры</button>
+        </aside>
+        <div class="overlay" id="overlay"></div>
+        <section>
+          <div class="results__head">
+            <div><h1 class="results__title">${esc(title)}</h1><div class="results__count" id="count">Загрузка…</div></div>
+            <div class="results__tools">
+              <button class="btn btn--sm filters-toggle" id="filters-open" type="button">${icons.filter}Фильтры</button>
+              <select class="select" id="sort" aria-label="Сортировка">${Object.entries(SORT_LABELS).map(([k, l]) => `<option value="${k}" ${f.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            </div>
+          </div>
+          <div class="active-filters" id="active-filters"></div>
+          <div class="grid grid--3" id="results">${skeletons(6)}</div>
+          <div class="load-more" id="more"></div>
+        </section>
+      </div>
+    </div></div>`;
+
+  const apply = (patch) => {
+    const nf = { ...readFilters(), ...patch };
+    const qs = filtersToQuery(nf);
+    history.replaceState({}, '', `/catalog${qs ? '?' + qs : ''}`);
+    setNav();
+    viewCatalog();
+  };
+
+  app.querySelectorAll('input[data-f="store"]').forEach((cb) => cb.addEventListener('change', () => {
+    const codes = [...app.querySelectorAll('input[data-f="store"]:checked')].map((x) => x.value);
+    apply({ store: codes });
+  }));
+  app.querySelector('input[data-f="compare"]').addEventListener('change', (e) => apply({ compare: e.target.checked }));
+  app.querySelectorAll('#seg-discount button').forEach((b) => b.addEventListener('click', () => apply({ min_discount: b.dataset.v })));
+  app.querySelectorAll('[data-cat]').forEach((el) => el.addEventListener('click', () => apply({ category: el.dataset.cat })));
+  const priceApply = debounce(() => {
+    const mn = app.querySelector('[data-f="min_price"]').value.replace(/\D/g, '');
+    const mx = app.querySelector('[data-f="max_price"]').value.replace(/\D/g, '');
+    apply({ min_price: mn, max_price: mx });
+  }, 700);
+  app.querySelectorAll('[data-f="min_price"],[data-f="max_price"]').forEach((i) => {
+    i.addEventListener('input', priceApply);
+    i.addEventListener('keydown', (e) => { if (e.key === 'Enter') priceApply(); });
+  });
+  app.querySelector('#sort').addEventListener('change', (e) => apply({ sort: e.target.value }));
+  app.querySelector('#reset-filters').addEventListener('click', () => navigate(f.q ? `/catalog?q=${encodeURIComponent(f.q)}` : '/catalog', { replace: true }));
+  const panel = app.querySelector('#filters');
+  const overlay = app.querySelector('#overlay');
+  const openF = () => { panel.classList.add('is-open'); overlay.classList.add('is-open'); };
+  const closeF = () => { panel.classList.remove('is-open'); overlay.classList.remove('is-open'); };
+  app.querySelector('#filters-open').addEventListener('click', openF);
+  app.querySelector('#filters-close').addEventListener('click', closeF);
+  overlay.addEventListener('click', closeF);
+
+  // активные фильтры чипами
+  const chips = [];
+  if (f.q) chips.push(['q', `«${f.q}»`]);
+  f.store.forEach((s) => chips.push([`store:${s}`, storeName(s)]));
+  if (cat) chips.push(['category', cat.name]);
+  if (f.compare) chips.push(['compare', 'Есть в нескольких магазинах']);
+  if (f.min_discount) chips.push(['min_discount', `Скидка от ${f.min_discount}%`]);
+  if (f.min_price || f.max_price) chips.push(['price', `Цена ${f.min_price ? 'от ' + num(+f.min_price) : ''} ${f.max_price ? 'до ' + num(+f.max_price) : ''} ₸`]);
+  const af = app.querySelector('#active-filters');
+  af.innerHTML = chips.map(([k, l]) => `<button class="chip is-active" data-rm="${esc(k)}" type="button">${esc(l)} ${icons.close}</button>`).join('');
+  af.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.rm;
+    if (k === 'q') apply({ q: '' });
+    else if (k.startsWith('store:')) apply({ store: f.store.filter((s) => s !== k.slice(6)) });
+    else if (k === 'category') apply({ category: '' });
+    else if (k === 'compare') apply({ compare: false });
+    else if (k === 'min_discount') apply({ min_discount: '' });
+    else if (k === 'price') apply({ min_price: '', max_price: '' });
+  }));
+
+  let page = 1;
+  const grid = app.querySelector('#results');
+  const more = app.querySelector('#more');
+  const count = app.querySelector('#count');
+  const base = filtersToQuery(f);
+  const load = async (append) => {
+    const res = await api(`/api/products?${base}${base ? '&' : ''}page=${page}&page_size=24`);
+    count.textContent = `${num(res.total)} ${plural(res.total, 'товар', 'товара', 'товаров')}`;
+    if (!res.total) {
+      grid.outerHTML = `<div class="empty" id="results"><div class="empty__title">Ничего не найдено</div><p>Попробуйте изменить запрос или сбросить фильтры.</p></div>`;
+      more.innerHTML = '';
+      return;
+    }
+    const html = res.items.map((p) => cardHTML(p)).join('');
+    if (append) grid.insertAdjacentHTML('beforeend', html);
+    else grid.innerHTML = html;
+    more.innerHTML = res.page < res.pages
+      ? `<button class="btn btn--lg" id="more-btn" type="button">Показать ещё <span class="faint num">${num(res.total - res.page * res.page_size)}</span></button>`
+      : '';
+    const btn = more.querySelector('#more-btn');
+    if (btn) btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Загрузка…';
+      page += 1;
+      try { await load(true); } catch (e) { btn.disabled = false; btn.textContent = `Ошибка: ${e.message}. Повторить`; page -= 1; }
+    });
+  };
+  await load(false);
+}
+
+// ------------------------------------------------------------------ карточка товара
+const MATCH_TEXT = {
+  barcode: 'Совпадение подтверждено штрихкодом',
+  auto: 'Совпадение по названию, бренду и объёму',
+  manual: 'Совпадение проверено вручную',
+};
+
+async function viewProduct(id) {
+  app.innerHTML = `<div class="page"><div class="container"><div class="pp"><div class="skeleton" style="aspect-ratio:1"></div><div><div class="skeleton" style="height:40px;margin-bottom:16px"></div><div class="skeleton" style="height:240px"></div></div></div></div></div>`;
+  const [p, meta] = await Promise.all([api(`/api/products/${id}`), getMeta()]);
+  if (p.merged_into) return navigate(`/product/${p.merged_into}`, { replace: true });
+  document.title = `${p.name} — цены в магазинах — Ценомер`;
+
+  const active = p.offers.filter((o) => o.price != null);
+  const avail = active.filter((o) => o.is_available !== false);
+  const all = p.offers_all;
+  const best = active.find((o) => o.store === p.best_store);
+  const worst = avail.length >= 2 ? avail[avail.length - 1] : null;
+
+  // Вердикт
+  let verdict;
+  if (avail.length >= 2 && p.savings_abs > 0) {
+    verdict = { cls: '', title: `Дешевле в ${storeName(p.best_store)} на ${money(p.savings_abs)}`, sub: `Экономия ${pct(p.savings_pct)} по сравнению с ${worst.store_name} (${money(worst.price)})` };
+  } else if (avail.length >= 2) {
+    verdict = { cls: '', title: 'Цена одинаковая в обоих магазинах', sub: `${money(p.best_price)} в ${avail.map((o) => o.store_name).join(' и ')}` };
+  } else if (active.length >= 1) {
+    const o = best || active[0];
+    const gone = all.filter((x) => !x.is_active && x.store !== o.store);
+    const others = meta.stores.filter((s) => s.code !== o.store && !gone.some((g) => g.store === s.code));
+    let sub = '';
+    if (gone.length) sub = `В ${gone[0].store_name} последняя известная цена — ${money(gone[0].price)} (до ${dateShort(gone[0].disappeared_at || gone[0].last_checked_at)}); сейчас товара нет в публикуемом ассортименте.`;
+    else if (others.length) sub = `Такой же товар в ${others.map((s) => s.name).join(', ')} не найден.${others.some((s) => s.code === 'magnum') ? ' Magnum публикует только акционные товары.' : ''}`;
+    verdict = { cls: 'verdict--neutral', title: `Сейчас продаётся в ${o.store_name} за ${money(o.price)}`, sub };
+  } else {
+    verdict = { cls: 'verdict--neutral', title: 'Сейчас нет в продаже', sub: 'Товар пропал из каталогов магазинов. Ниже — последние известные цены и история.' };
+  }
+
+  const facts = [];
+  if (p.brand) facts.push(['Бренд', p.brand]);
+  if (p.size_text) facts.push(['Фасовка', p.size_text]);
+  if (p.category) facts.push(['Категория', p.category.name]);
+  const country = all.map((o) => o.country).find(Boolean);
+  if (country) facts.push(['Страна', country]);
+  const manuf = all.map((o) => o.manufacturer).find(Boolean);
+  if (manuf) facts.push(['Производитель', manuf]);
+  if (p.barcode) facts.push(['Штрихкод', p.barcode]);
+
+  const offerHTML = (o) => {
+    const isBest = o.is_active && avail.length >= 2 && o.store === p.best_store && p.savings_abs > 0;
+    const info = [];
+    if (o.is_active) {
+      info.push(o.is_available === true ? 'В наличии' : o.is_available === false ? 'Нет в наличии' : 'Наличие магазин не сообщает');
+      if (o.promo_ends) info.push(`Акция до ${dateShort(o.promo_ends)}`);
+      if (o.promo_label && !/^Magnum/.test(o.promo_label)) info.push(o.promo_label);
+      info.push(`Проверено ${dateTime(o.last_checked_at)}`);
+    } else {
+      info.push(`Нет в каталоге с ${dateShort(o.disappeared_at || o.last_checked_at)}`);
+      info.push(`Последняя проверка ${dateTime(o.last_checked_at)}`);
+    }
+    return `
+      <div class="offer ${isBest ? 'is-best' : ''} ${o.is_active ? '' : 'is-inactive'}">
+        <div>
+          <div class="offer__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}
+            ${isBest ? '<span class="badge badge--accent">Дешевле</span>' : ''}${o.is_active ? '' : '<span class="badge badge--muted">последняя известная цена</span>'}</div>
+          <div class="offer__info">${info.map((x) => `<span>${esc(x)}</span>`).join('')}</div>
+        </div>
+        <div class="offer__price">
+          <b class="num">${money(o.price)}</b>
+          ${o.old_price ? `<s class="num">${money(o.old_price)}</s> <span class="badge badge--soft">−${pct(o.discount_pct)}</span>` : ''}
+          ${o.unit_price ? `<span class="unit num">${unitPrice(o.unit_price, o.unit_label)}</span>` : ''}
+        </div>
+        <div class="offer__actions">
+          <span class="faint" style="font-size:12.5px">${esc(o.name)}${o.match_method ? ' · ' + esc(MATCH_TEXT[o.match_method] || '') : ''}</span>
+          ${o.url ? `<a class="btn btn--sm" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer nofollow">Открыть в ${esc(o.store_name)} ${icons.ext}</a>` : ''}
+        </div>
+      </div>`;
+  };
+
+  const hs = p.history_stats || {};
+  app.innerHTML = `
+    <div class="page"><div class="container">
+      <nav class="crumbs" aria-label="Навигация"><a href="/" data-link>Главная</a><span>/</span><a href="/catalog" data-link>Каталог</a>
+        ${p.category ? `<span>/</span><a href="/catalog?category=${p.category.slug}" data-link>${esc(p.category.name)}</a>` : ''}</nav>
+      <div class="pp">
+        <div class="pp__media">${p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.name)}" referrerpolicy="no-referrer">` : '<span class="noimg">Нет фото</span>'}</div>
+        <div>
+          <h1 class="pp__title">${esc(p.name)}</h1>
+          <div class="pp__facts">${facts.map(([k, v]) => `<span>${esc(k)}: <b>${esc(v)}</b></span>`).join('')}</div>
+          <div class="verdict ${verdict.cls}">
+            <div class="verdict__icon">${verdict.cls ? icons.tag : icons.scale}</div>
+            <div><div class="verdict__title num">${esc(verdict.title)}</div>${verdict.sub ? `<div class="verdict__sub">${esc(verdict.sub)}</div>` : ''}</div>
+          </div>
+          <div class="offers">${all.map(offerHTML).join('')}</div>
+
+          <section class="card panel">
+            <div class="panel__head">
+              <h2 class="panel__title">История цены</h2>
+              <div class="tabs" id="ranges" role="tablist">
+                ${[[7, '7 дней'], [30, '30 дней'], [90, '90 дней'], [365, 'Год'], [3650, 'Всё время']].map(([d, l]) => `<button type="button" data-days="${d}" class="${d === 90 ? 'is-active' : ''}">${l}</button>`).join('')}
+              </div>
+            </div>
+            <div class="legend" id="legend"></div>
+            <div id="chart"></div>
+            <p class="chart-note">Цена записывается при каждом изменении; линия продолжается до момента последней проверки. ${hs.since ? `Наблюдение ведётся с ${esc(dateYear(hs.since))}.` : ''}</p>
+            <div class="minmax">
+              <div><span>Минимум за всё время</span><b class="num">${money(hs.min_price)}</b></div>
+              <div><span>Максимум за всё время</span><b class="num">${money(hs.max_price)}</b></div>
+              <div><span>Последнее изменение цены</span><b class="num">${hs.last_change_at ? esc(dateTime(hs.last_change_at)) : 'пока не менялась'}</b></div>
+            </div>
+            <div style="margin-top:14px"><button class="btn btn--sm btn--ghost" id="toggle-table" type="button">Показать таблицей</button></div>
+            <div id="hist-table" hidden style="margin-top:8px"></div>
+          </section>
+
+          <section class="card panel">
+            <div class="panel__head"><h2 class="panel__title">История скидок</h2></div>
+            ${p.discount_history.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Магазин</th><th>Период</th><th class="r">Цена</th><th class="r">Без скидки</th><th class="r">Скидка</th><th>Условия</th></tr></thead><tbody>
+              ${p.discount_history.map((d) => `<tr>
+                <td><span class="store-tag"><i class="store-dot" style="background:${esc((storeInfo(d.store) || {}).color || '#888')}"></i>${esc(d.store_name)}</span></td>
+                <td class="num">${esc(dateShort(d.started_at))} — ${d.ended_at ? esc(dateShort(d.ended_at)) : '<span style="color:var(--text)">сейчас</span>'}</td>
+                <td class="r num">${money(d.price)}</td><td class="r num faint">${money(d.old_price)}</td>
+                <td class="r"><span class="badge badge--soft">−${pct(d.discount_pct)}</span></td>
+                <td class="muted">${esc(d.label || '')}${d.valid_until ? ` · до ${esc(dateShort(d.valid_until))}` : ''}</td></tr>`).join('')}
+              </tbody></table></div>` : '<div class="notice">' + icons.info + '<span>За время наблюдения скидок на этот товар не было.</span></div>'}
+          </section>
+        </div>
+      </div>
+    </div></div>`;
+
+  let days = 90;
+  let current = null;
+  const chartBox = app.querySelector('#chart');
+  const legend = app.querySelector('#legend');
+  const tableBox = app.querySelector('#hist-table');
+  const loadHistory = async () => {
+    chartBox.innerHTML = '<div class="skeleton" style="height:300px;margin-top:8px"></div>';
+    try {
+      current = await api(`/api/products/${id}/history?days=${days}`);
+    } catch (e) {
+      chartBox.innerHTML = `<div class="chart-empty">Не удалось загрузить историю: ${esc(e.message)}</div>`;
+      return;
+    }
+    legend.innerHTML = current.series.map((s) => `<span class="legend__item"><i class="legend__swatch" style="background:${esc(s.color)}"></i>${esc(s.store_name)}${s.is_active ? '' : ' <small>(нет в каталоге)</small>'}</span>`).join('');
+    const stop = renderPriceChart(chartBox, current, { emptyText: 'За выбранный период изменений не зафиксировано' });
+    state.cleanup.push(stop);
+    if (!tableBox.hidden) tableBox.innerHTML = historyTable(current);
+  };
+  app.querySelectorAll('#ranges button').forEach((b) => b.addEventListener('click', () => {
+    app.querySelectorAll('#ranges button').forEach((x) => x.classList.toggle('is-active', x === b));
+    days = Number(b.dataset.days);
+    loadHistory();
+  }));
+  app.querySelector('#toggle-table').addEventListener('click', (e) => {
+    tableBox.hidden = !tableBox.hidden;
+    e.target.textContent = tableBox.hidden ? 'Показать таблицей' : 'Скрыть таблицу';
+    if (!tableBox.hidden && current) tableBox.innerHTML = historyTable(current);
+  });
+  await loadHistory();
+}
+
+function viewNotFound() {
+  document.title = 'Страница не найдена — Ценомер';
+  app.innerHTML = `<div class="container page"><div class="empty"><div class="empty__title">Страница не найдена</div><p>Возможно, ссылка устарела.</p><a class="btn" href="/" data-link>На главную</a></div></div>`;
+}
+
+// Обновление статуса в шапке раз в минуту (реальные данные с сервера)
+setInterval(() => { getMeta(true).catch(() => {}); }, 60000);
+getMeta().catch(() => {});
+route();
