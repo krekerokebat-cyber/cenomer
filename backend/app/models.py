@@ -159,6 +159,13 @@ class StoreProduct(Base):
     match_score: Mapped[float | None] = mapped_column(Float)
     match_locked: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Состав и пищевая ценность на 100 г — если магазин их публикует (Arbuz); нужны для подбора аналогов
+    ingredients: Mapped[str | None] = mapped_column(Text)
+    kcal: Mapped[float | None] = mapped_column(Float)
+    protein: Mapped[float | None] = mapped_column(Float)
+    fat: Mapped[float | None] = mapped_column(Float)
+    carbs: Mapped[float | None] = mapped_column(Float)
+
     store: Mapped[Store] = relationship()
     product: Mapped[Product | None] = relationship(back_populates="offers")
 
@@ -287,6 +294,80 @@ class MatchSuggestion(Base):
     score: Mapped[float] = mapped_column(Float)
     reason: Mapped[str | None] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class User(Base):
+    """Посетитель с аккаунтом. Регистрация необязательна: без неё доступно всё, кроме избранного,
+    уведомлений, рекомендаций и личного индекса цен. Пароль хранится только в виде хеша scrypt."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+
+
+class UserSession(Base):
+    """Сессия входа. В cookie лежит случайный токен, в базе — только его хеш."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class Favorite(Base):
+    """Товар в избранном. price_at_add — лучшая цена в момент добавления;
+    was_available — наличие при последней проверке (для уведомления «снова в продаже»)."""
+
+    __tablename__ = "favorites"
+    __table_args__ = (UniqueConstraint("user_id", "product_id", name="uq_favorite"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    price_at_add: Mapped[float | None] = mapped_column(Float)
+    was_available: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Notification(Base):
+    """Уведомление на сайте (колокольчик в шапке)."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (Index("ix_notifications_user_time", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(20))  # restock
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class UserEvent(Base):
+    """Действия пользователя с аккаунтом: просмотр карточки, переход в магазин, поиск, избранное.
+    Записываются только для вошедших пользователей; нужны для рекомендаций и админ-панели."""
+
+    __tablename__ = "user_events"
+    __table_args__ = (Index("ix_user_events_user_time", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # view | store_click | search | fav_add | fav_remove
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), index=True)
+    store_id: Mapped[int | None] = mapped_column(ForeignKey("stores.id", ondelete="SET NULL"))
+    query: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class AppSetting(Base):

@@ -18,7 +18,7 @@ const STATUS = { success: 'Успешно', partial: 'Частично', failed:
 const statusBadge = (s) => `<span class="status status--${esc(s || 'none')}">${esc(STATUS[s] || 'Нет данных')}</span>`;
 const TRIGGER = { manual: 'вручную', schedule: 'по расписанию' };
 const LEVEL = { error: 'ошибка', warning: 'предупр.', info: 'инфо' };
-const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель' };
+const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель', users: 'Пользователи' };
 
 function duration(s) {
   if (s == null) return '—';
@@ -115,6 +115,7 @@ const VIEWS = {
   logs: ['Логи', viewLogs],
   matching: ['Сопоставления', viewMatching],
   products: ['Товары', viewProducts],
+  users: ['Пользователи', viewUsers],
 };
 
 function mountShell() {
@@ -593,6 +594,103 @@ async function viewProducts(box) {
   box.querySelector('#f-q').addEventListener('input', debounce((e) => { f.q = e.target.value.trim(); f.page = 1; load(); }, 400));
   for (const k of ['store', 'matched', 'active']) box.querySelector(`#f-${k}`).addEventListener('change', (e) => { f[k] = e.target.value; f.page = 1; load(); });
   await load();
+}
+
+// ------------------------------------------------------------------ пользователи
+async function viewUsers(box) {
+  const f = { q: '', page: 1 };
+  const PAGE = 30;
+  box.innerHTML = `
+    ${head('Пользователи', 'Зарегистрированные посетители сайта, их избранное и действия. Действия записываются только после входа в аккаунт.')}
+    <div class="kpis" id="u-kpis" style="margin-bottom:16px"></div>
+    <div class="box">
+      <div class="box__head"><h2 class="box__title">Аккаунты</h2></div>
+      <div class="filters-row" style="margin-bottom:10px"><input class="input" id="u-q" placeholder="Поиск по адресу почты"></div>
+      <div class="table-wrap" id="u-table"></div>
+      <div class="pager" id="u-pager"></div>
+    </div>
+    <div class="box" style="margin-top:16px">
+      <div class="box__head"><h2 class="box__title">Чаще всего в избранном</h2></div>
+      <div class="table-wrap" id="u-top"></div>
+    </div>`;
+  const load = async () => {
+    const qs = new URLSearchParams({ page: f.page, page_size: PAGE });
+    if (f.q) qs.set('q', f.q);
+    const res = await adminApi(`/api/admin/users?${qs}`);
+    const t = res.totals;
+    box.querySelector('#u-kpis').innerHTML = `
+      <div class="kpi"><div class="kpi__label">Пользователей</div><div class="kpi__value">${num(t.users)}</div></div>
+      <div class="kpi"><div class="kpi__label">Заходили за 30 дней</div><div class="kpi__value">${num(t.active_30d)}</div></div>
+      <div class="kpi"><div class="kpi__label">Товаров в избранном</div><div class="kpi__value">${num(t.favorites)}</div><div class="kpi__note">у всех пользователей</div></div>`;
+    box.querySelector('#u-top').innerHTML = res.top_favorites.length
+      ? `<table class="table"><thead><tr><th>Товар</th><th class="r">Пользователей</th></tr></thead><tbody>
+          ${res.top_favorites.map((x) => `<tr><td class="wrap"><a href="/product/${x.product_id}" target="_blank" rel="noopener">${esc(x.name)}</a></td><td class="r num">${num(x.users)}</td></tr>`).join('')}
+        </tbody></table>`
+      : '<div class="empty"><p>Пока никто не добавлял товары в избранное.</p></div>';
+    const tb = box.querySelector('#u-table');
+    if (!res.items.length) {
+      tb.innerHTML = `<div class="empty"><div class="empty__title">${f.q ? 'Никого не найдено' : 'Пользователей пока нет'}</div><p>${f.q ? 'Измените запрос.' : 'Регистрация на сайте необязательна; здесь появятся те, кто создаст аккаунт.'}</p></div>`;
+    } else {
+      tb.innerHTML = `<table class="table"><thead><tr><th>Почта</th><th>Регистрация</th><th>Последний визит</th><th class="r">Избранное</th><th class="r">Действий за 30 дн</th><th class="r">Переходов в магазины</th></tr></thead><tbody>
+        ${res.items.map((u) => `<tr class="clickable" data-uid="${u.id}" title="Открыть карточку пользователя">
+          <td class="wrap">${esc(u.email)}${u.is_active ? '' : '<span class="sub">отключён</span>'}</td>
+          <td class="num" style="white-space:nowrap">${esc(dateTime(u.created_at))}</td>
+          <td class="num" style="white-space:nowrap">${u.last_seen_at ? esc(relTime(u.last_seen_at)) : '—'}</td>
+          <td class="r num">${num(u.favorites)}</td><td class="r num">${num(u.events_30d)}</td><td class="r num">${num(u.store_clicks_30d)}</td></tr>`).join('')}
+        </tbody></table>`;
+      tb.querySelectorAll('[data-uid]').forEach((tr) => tr.addEventListener('click', () => openUser(Number(tr.dataset.uid))));
+    }
+    pager(box.querySelector('#u-pager'), res.total, (f.page - 1) * PAGE, PAGE, (o) => { f.page = Math.floor(o / PAGE) + 1; load(); });
+  };
+  box.querySelector('#u-q').addEventListener('input', debounce((e) => { f.q = e.target.value.trim(); f.page = 1; load(); }, 400));
+  await load();
+}
+
+async function openUser(uid) {
+  const dr = document.getElementById('drawer');
+  const bg = document.getElementById('drawer-bg');
+  dr.innerHTML = '<div class="skeleton" style="height:200px"></div>';
+  dr.classList.add('is-open');
+  bg.classList.add('is-open');
+  let d;
+  try { d = await adminApi(`/api/admin/users/${uid}`); } catch (e) {
+    dr.innerHTML = `<div class="error-box">${esc(e.message)}</div>`;
+    return;
+  }
+  const u = d.user;
+  const c = d.counts;
+  const link = (pid, name) => (pid ? `<a href="/product/${pid}" target="_blank" rel="noopener">${esc(name || `товар #${pid}`)}</a>` : esc(name || '—'));
+  const chg = (a, b) => (a && b ? `${b > a ? '+' : b < a ? '−' : ''}${num(Math.abs(Math.round((b / a - 1) * 1000) / 10))}%` : '');
+  dr.innerHTML = `
+    <div class="drawer__head">
+      <div><div class="faint" style="font-size:12.5px">Пользователь #${u.id}${u.is_active ? '' : ' · отключён'}</div><h2 class="drawer__title">${esc(u.email)}</h2></div>
+      <button class="btn btn--ghost btn--sm" id="dr-close" type="button" aria-label="Закрыть">${icons.close}</button>
+    </div>
+    <div class="kv" style="margin-bottom:16px">
+      <div><span>Регистрация</span><b>${esc(dateTime(u.created_at))}</b></div>
+      <div><span>Последний вход</span><b>${u.last_login_at ? esc(dateTime(u.last_login_at)) : '—'}</b></div>
+      <div><span>Последний визит</span><b>${u.last_seen_at ? esc(dateTime(u.last_seen_at)) : '—'}</b></div>
+      <div><span>Просмотров</span><b>${num(c.view || 0)}</b></div>
+      <div><span>Переходов в магазины</span><b>${num(c.store_click || 0)}</b></div>
+      <div><span>Поисков</span><b>${num(c.search || 0)}</b></div>
+    </div>
+    <h3 class="box__title" style="margin:6px 0 8px">Избранное (${d.favorites.length})</h3>
+    ${d.favorites.length ? `<table class="table"><thead><tr><th>Товар</th><th class="r">При добавлении</th><th class="r">Сейчас</th></tr></thead><tbody>
+      ${d.favorites.map((x) => `<tr><td class="wrap">${link(x.product_id, x.name)}<span class="sub">с ${esc(dateTime(x.added_at))}${x.is_active ? '' : ' · нет в каталоге'}</span></td>
+        <td class="r num">${money(x.price_at_add)}</td><td class="r num">${money(x.price_now)}<span class="sub">${chg(x.price_at_add, x.price_now)}</span></td></tr>`).join('')}
+    </tbody></table>` : '<p class="faint">Пусто</p>'}
+    <h3 class="box__title" style="margin:18px 0 8px">Часто отслеживаемые товары</h3>
+    ${d.tracked.length ? `<table class="table"><thead><tr><th>Товар</th><th class="r">Просмотров</th><th class="r">Переходов</th><th>Последний раз</th></tr></thead><tbody>
+      ${d.tracked.map((x) => `<tr><td class="wrap">${link(x.product_id, x.name)}</td><td class="r num">${num(x.views)}</td><td class="r num">${num(x.clicks)}</td><td class="num" style="white-space:nowrap">${esc(dateTime(x.last_at))}</td></tr>`).join('')}
+    </tbody></table>` : '<p class="faint">Пока нет просмотров</p>'}
+    <h3 class="box__title" style="margin:18px 0 8px">Поисковые запросы</h3>
+    ${d.searches.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${d.searches.map((s) => `<span class="chip" style="cursor:default">${esc(s.query)} <small>${num(s.count)}</small></span>`).join('')}</div>` : '<p class="faint">Нет</p>'}
+    <h3 class="box__title" style="margin:18px 0 8px">Последние действия</h3>
+    ${d.events.length ? `<table class="table"><thead><tr><th>Время</th><th>Действие</th><th>Подробности</th></tr></thead><tbody>
+      ${d.events.map((e) => `<tr><td class="num" style="white-space:nowrap">${esc(dateTime(e.created_at))}</td><td style="white-space:nowrap">${esc(e.label)}</td>
+        <td class="wrap">${e.kind === 'search' ? `«${esc(e.query || '')}»` : link(e.product_id, e.product_name)}${e.store ? `<span class="sub">${esc(SOURCE[e.store] || e.store)}</span>` : ''}</td></tr>`).join('')}
+    </tbody></table>` : '<p class="faint">Действий нет</p>'}`;
+  dr.querySelector('#dr-close').addEventListener('click', closeDrawer);
 }
 
 function closeDrawer() {

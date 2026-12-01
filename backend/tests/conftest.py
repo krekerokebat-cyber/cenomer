@@ -21,9 +21,14 @@ os.environ["LOG_LEVEL"] = "WARNING"
 def db():
     """Чистая база для каждого теста."""
     from app.db import Base, SessionLocal, engine, init_db
+    from app.services import promos, search, similar
 
     Base.metadata.drop_all(engine)
     init_db()
+    # кэши в памяти процесса (словарь поиска, похожие товары, архив акций) — от прошлой базы
+    search.reset()
+    similar.clear_cache()
+    promos.clear_cache()
     session = SessionLocal()
     try:
         yield session

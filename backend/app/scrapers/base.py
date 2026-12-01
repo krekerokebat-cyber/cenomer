@@ -37,6 +37,9 @@ class ScrapedOffer:
     # Фото, которое сервис хранит сам (например, вырезанное из каталога-картинки);
     # image_url тогда указывает на /api/images/<ключ>
     image_data: bytes | None = None
+    # Состав и пищевая ценность на 100 г, если магазин их публикует
+    ingredients: str | None = None
+    nutrition: dict | None = None  # {"kcal", "protein", "fat", "carbs"}: float
 
 
 IMAGES_PATH = "/api/images/"

@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import admin, public
+from .api import account, admin, public
 from .config import settings
 from .db import init_db
 
@@ -55,6 +55,7 @@ async def unhandled(_request: Request, exc: Exception):
 
 
 app.include_router(public.router)
+app.include_router(account.router)
 app.include_router(admin.router)
 
 # Раздача фронтенда (в Docker это делает nginx; здесь — для простого запуска одним процессом)

@@ -6,6 +6,7 @@ export async function viewBasket(ctx) {
   document.title = 'Корзина — Ценомер';
   await ctx.getMeta();
   let seq = 0;
+  let subsCache = { key: null, items: {} };
 
   const render = async () => {
     const items = getBasket();
@@ -96,7 +97,7 @@ export async function viewBasket(ctx) {
       // страница товара в магазине, где он дешевле всего (для связи «в ассортименте» — страница акции или варианта)
       const best = it.offers.find((o) => o.store === it.best_store);
       const open = best && best.url
-        ? `<a class="btn btn--sm bitem__open" href="${esc(best.url)}" target="_blank" rel="noopener noreferrer nofollow" title="Страница товара на сайте магазина">Открыть в ${esc(storeName(best.store))} ${icons.ext}</a>`
+        ? `<a class="btn btn--sm bitem__open" href="${esc(best.url)}" target="_blank" rel="noopener noreferrer nofollow" title="Страница товара на сайте магазина" data-track-store="${esc(best.store)}" data-track-product="${it.product_id}">Открыть в ${esc(storeName(best.store))} ${icons.ext}</a>`
         : '';
       return `
         <div class="bitem ${it.best_store ? '' : 'is-missing'}">
@@ -143,8 +144,10 @@ export async function viewBasket(ctx) {
           <div class="panel__head"><h2 class="panel__title">Товары</h2><span class="faint">Цена — лучшая из магазинов, где товар есть</span></div>
           <div class="blist">${res.items.map(itemRow).join('')}</div>
         </section>
+        <div id="b-subs"></div>
       </div></div>`;
 
+    loadSubstitutes(res.items);
     state.cleanup.push(attachTips(app));
     app.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => {
       const id = Number(b.dataset.q);
@@ -155,6 +158,67 @@ export async function viewBasket(ctx) {
     app.querySelector('#clear-basket').addEventListener('click', () => {
       if (window.confirm('Убрать из корзины все товары?')) setBasket([]);
     });
+  };
+
+  // ---- Замена бренда: похожий товар другого бренда, который дешевле в пересчёте на ту же фасовку
+  const loadSubstitutes = async (items) => {
+    const found = items.filter((it) => it.found && it.best_store);
+    const key = found.map((it) => it.product_id).sort((a, b) => a - b).join(',');
+    if (!key) return;
+    if (subsCache.key !== key) {
+      try {
+        const r = await api(`/api/substitutes?ids=${key}`);
+        subsCache = { key, items: r.items };
+      } catch { return; }
+    }
+    const box = app.querySelector('#b-subs');
+    if (!box || getBasket().length === 0) return;
+    drawSubstitutes(box, found, subsCache.items);
+  };
+
+  const drawSubstitutes = (box, found, subs) => {
+    const rows = found.map((it) => ({ it, c: subs[String(it.product_id)] })).filter((x) => x.c);
+    if (!rows.length) { box.innerHTML = ''; return; }
+    const total = rows.reduce((s, { it, c }) => s + c.match.savings_abs * it.qty, 0);
+    const color = (code) => (ctx.storeInfo(code) || {}).color || '#888';
+    box.innerHTML = `
+      <section class="card panel">
+        <div class="panel__head">
+          <h2 class="panel__title">${icons.swap}Замена бренда: можно сэкономить ещё ≈ ${money(Math.round(total))}</h2>
+        </div>
+        <p class="chart-note" style="margin-top:-6px">Похожие товары других брендов (тот же вид, жирность, близкая фасовка), которые дешевле в пересчёте на фасовку вашего товара. Экономия учитывает количество в корзине.</p>
+        <div class="slist">${rows.map(({ it, c }) => {
+          const m = c.match;
+          const best = (c.offers || []).find((o) => o.store === c.best_store);
+          return `
+          <div class="sitem">
+            <a class="bitem__img" href="/product/${c.id}" data-link>${c.image_url ? `<img src="${esc(c.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="noimg">Нет фото</span>'}</a>
+            <div class="sitem__body">
+              <div class="sitem__from faint">Вместо «${esc(it.name)}» — ${money(it.best_price)}</div>
+              <a class="bitem__name" href="/product/${c.id}" data-link>${esc(c.name)}</a>
+              <div class="bitem__meta">
+                ${c.size_text ? `<span class="faint">${esc(c.size_text)}</span>` : ''}
+                ${best ? `<span class="bitem__offer is-best"><i class="store-dot" style="background:${esc(color(best.store))}"></i>${esc(best.store_name)} <b class="num">${money(best.price)}</b></span>` : ''}
+                ${m.same_size ? '' : `<span>≈ ${money(m.equiv_price)} за ${esc(m.base_size_text)}</span>`}
+                ${m.reasons && m.reasons.length ? `<span class="faint">${esc(m.reasons.join(' · '))}</span>` : ''}
+              </div>
+            </div>
+            <div class="bitem__price num"><b class="sitem__save">−${money(Math.round(m.savings_abs * it.qty * 100) / 100)}</b><small>${m.same_size ? '' : 'в пересчёте · '}${Math.round(m.savings_pct)}%${it.qty > 1 ? ` · ×${it.qty}` : ''}</small></div>
+            <button class="btn btn--sm" type="button" data-swap="${it.requested_id}" data-to="${c.id}">Заменить</button>
+          </div>`;
+        }).join('')}</div>
+      </section>`;
+    box.querySelectorAll('[data-swap]').forEach((b) => b.addEventListener('click', () => {
+      const from = Number(b.dataset.swap);
+      const to = Number(b.dataset.to);
+      const list = getBasket();
+      const i = list.findIndex((x) => x.id === from);
+      if (i < 0) return;
+      const j = list.findIndex((x) => x.id === to);
+      if (j >= 0) { list[j].qty = Math.min(99, list[j].qty + list[i].qty); list.splice(i, 1); }
+      else list[i] = { id: to, qty: list[i].qty };
+      setBasket(list);
+    }));
   };
 
   const onChange = () => { render().catch((e) => { app.innerHTML = `<div class="container page"><div class="error-box"><div class="empty__title">Не удалось посчитать корзину</div><p>${esc(e.message)}</p></div></div>`; }); };

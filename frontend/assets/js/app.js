@@ -1,16 +1,38 @@
 // Ценомер — клиентское приложение (главная, каталог, карточка товара, аналитика, корзина).
 import {
   api, esc, money, pct, unitPrice, dateTime, dateShort, dateYear, relTime, plural, debounce, icons, num,
-  basketQty, setBasketQty, basketCount, discountCheckInfo,
+  basketQty, setBasketQty, basketCount, discountCheckInfo, auth, loadAuth, track,
 } from './lib.js';
 import { renderPriceChart, historyTable } from './chart.js';
 import { viewAnalytics } from './analytics.js';
 import { viewBasket } from './basket.js';
+import { viewAccount, renderHeaderAccount, syncFavButtons } from './account.js';
+import { viewPromos } from './promos.js';
 
 const app = document.getElementById('app');
 const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null };
 
 document.getElementById('logo-mark').innerHTML = icons.logo;
+
+// ------------------------------------------------------------------ аккаунт (необязательный)
+const authReady = loadAuth();
+let authUserId;
+window.addEventListener('auth-change', () => {
+  renderHeaderAccount();
+  syncFavButtons();
+  const id = auth.user ? auth.user.id : null;
+  const changed = authUserId !== undefined && id !== authUserId;
+  authUserId = id;
+  if (!changed) return;
+  if (location.pathname.startsWith('/account')) route();
+  else if (location.pathname === '/') loadHomeForYou();
+});
+
+// Переход в магазин по ссылке «Открыть в …» (записывается только для вошедших пользователей)
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-track-store]');
+  if (a) track('store_click', { product_id: Number(a.dataset.trackProduct), store: a.dataset.trackStore });
+});
 
 // ------------------------------------------------------------------ корзина: счётчик и кнопки «в корзину»
 function renderBasketCount() {
@@ -106,6 +128,7 @@ function setNav() {
   if (p === '/catalog') key = qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
   else if (p === '/analytics') key = 'analytics';
   else if (p === '/basket') key = 'basket';
+  else if (p === '/promos') key = 'promos';
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('is-active', a.dataset.nav === key));
 }
 
@@ -125,6 +148,9 @@ async function route() {
     if (path === '/catalog') return await viewCatalog();
     if (path === '/analytics') return await viewAnalytics(viewCtx);
     if (path === '/basket') return await viewBasket(viewCtx);
+    if (path === '/promos') return await viewPromos(viewCtx);
+    const acc = path.match(/^\/account(?:\/([a-z-]+))?\/?$/);
+    if (acc) { await authReady; return await viewAccount(viewCtx, acc[1] || 'favorites'); }
     const m = path.match(/^\/product\/(\d+)\/?$/);
     if (m) return await viewProduct(Number(m[1]));
     return viewNotFound();
@@ -157,6 +183,7 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
   const clear = form.querySelector('.search__clear');
   const box = form.querySelector('.search__suggest');
   let items = [];
+  let corrected = null;
   let active = -1;
   let seq = 0;
 
@@ -166,7 +193,7 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
     if (!items.length) {
       box.innerHTML = `<div class="suggest-item" style="cursor:default;color:var(--text-3)">Ничего не найдено по запросу «${esc(q)}»</div>`;
     } else {
-      box.innerHTML = items.map((it, i) => `
+      box.innerHTML = (corrected ? `<div class="suggest-fix">Показаны результаты по запросу «<b>${esc(corrected)}</b>»</div>` : '') + items.map((it, i) => `
         <a class="suggest-item ${i === active ? 'is-active' : ''}" href="/product/${it.id}" data-link role="option">
           <span class="suggest-item__img">${it.image_url ? `<img src="${esc(it.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
           <span class="suggest-item__name">${esc(it.name)}<small>${it.has_comparison ? 'Есть в нескольких магазинах' : esc(storeName(it.best_store))}</small></span>
@@ -183,6 +210,7 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
       const res = await api(`/api/suggest?q=${encodeURIComponent(q)}`);
       if (my !== seq) return;
       items = res.items;
+      corrected = res.corrected || null;
       active = -1;
       render(q);
     } catch { close(); }
@@ -267,6 +295,8 @@ function cardHTML(p, extra = {}) {
     if (extra.previous_price) prices += `<div class="pcard__save"><span>Было ${money(extra.previous_price)}</span><b class="num">${esc(dateShort(extra.dropped_at))}</b></div>`;
   }
   const inBasket = basketQty(p.id) > 0;
+  const fav = auth.favorites.has(p.id);
+  // extra.note — готовый HTML (без ссылок: карточка сама является ссылкой)
   return `
     <div class="pcard-wrap">
       <a class="pcard" href="/product/${p.id}" data-link>
@@ -275,10 +305,13 @@ function cardHTML(p, extra = {}) {
           <div class="pcard__name">${esc(p.name)}</div>
           ${metaBits.length ? `<div class="pcard__meta">${metaBits.join('<span>·</span>')}</div>` : ''}
           <div class="pcard__prices">${prices}</div>
+          ${extra.note ? `<div class="pnote">${extra.note}</div>` : ''}
         </div>
       </a>
       <button class="pcard__add ${inBasket ? 'is-in' : ''}" type="button" data-add="${p.id}" aria-pressed="${inBasket}"
         aria-label="${inBasket ? 'Уже в корзине — убрать' : 'Добавить в корзину'}" title="${inBasket ? 'В корзине. Нажмите, чтобы убрать' : 'Добавить в корзину'}">${inBasket ? icons.check : icons.plus}</button>
+      <button class="pcard__fav ${fav ? 'is-in' : ''}" type="button" data-fav="${p.id}" aria-pressed="${fav}"
+        aria-label="${fav ? 'В избранном — убрать' : 'Добавить в избранное'}" title="${fav ? 'В избранном — убрать' : 'Добавить в избранное'}">${fav ? icons.heartFill : icons.heart}</button>
     </div>`;
 }
 
@@ -341,6 +374,7 @@ async function viewHome() {
             </div>
           </div>`).join('')}</div>
 
+        <div id="home-foryou"></div>
         ${dealSection('cheaper_elsewhere', 'Выгоднее в другом магазине', 'Одинаковые товары, которые сейчас заметно дешевле в одном из магазинов', '/catalog?compare=1&sort=savings')}
         ${dealSection('discounts', 'Самые большие скидки', 'Текущие скидки от старой цены магазина', '/catalog?sort=discount&min_discount=1')}
         ${dealSection('price_drops', 'Самые низкие цены', 'Товары, цена которых недавно снизилась и сейчас минимальна за всё время наблюдения', '/catalog?sort=updated')}
@@ -354,6 +388,34 @@ async function viewHome() {
     </div>`;
   mountSearch(document.getElementById('hero-search'), { hero: true });
   for (const kind of ['cheaper_elsewhere', 'discounts', 'price_drops']) loadDeals(kind);
+  authReady.then(loadHomeForYou);
+}
+
+// «Для вас» на главной — только для вошедших; по очереди из каждого раздела подборок
+async function loadHomeForYou() {
+  const box = document.getElementById('home-foryou');
+  if (!box) return;
+  if (!auth.user) { box.innerHTML = ''; return; }
+  let res;
+  try { res = await api('/api/me/recommendations'); } catch { box.innerHTML = ''; return; }
+  const picked = [];
+  const seen = new Set();
+  const lists = res.sections.map((s) => s.items.slice());
+  while (picked.length < 8 && lists.some((l) => l.length)) {
+    for (const l of lists) {
+      const p = l.shift();
+      if (p && !seen.has(p.id) && picked.length < 8) { seen.add(p.id); picked.push(p); }
+    }
+  }
+  if (!box.isConnected || !auth.user) return;
+  box.innerHTML = !picked.length ? '' : `
+    <section class="section">
+      <div class="section__head">
+        <div><h2 class="section__title">Для вас</h2><p class="section__sub">Скидки и выгодные замены по вашему избранному и просмотренным товарам</p></div>
+        <a class="link-more" href="/account/for-you" data-link>Все подборки ${icons.arrow}</a>
+      </div>
+      <div class="grid">${picked.map((p) => cardHTML(p, { note: `<span>${esc(p.rec.reason)}</span>` })).join('')}</div>
+    </section>`;
 }
 
 function dealSection(kind, title, sub, more) {
@@ -474,6 +536,7 @@ async function viewCatalog() {
             </div>
           </div>
           <div class="active-filters" id="active-filters"></div>
+          <div id="corrected"></div>
           <div class="grid grid--3" id="results">${skeletons(6)}</div>
           <div class="load-more" id="more"></div>
         </section>
@@ -539,9 +602,16 @@ async function viewCatalog() {
   const more = app.querySelector('#more');
   const count = app.querySelector('#count');
   const base = filtersToQuery(f);
+  const fixBox = app.querySelector('#corrected');
+  if (f.q) track('search', { query: f.q });
   const load = async (append) => {
     const res = await api(`/api/products?${base}${base ? '&' : ''}page=${page}&page_size=24`);
     count.textContent = `${num(res.total)} ${plural(res.total, 'товар', 'товара', 'товаров')}`;
+    if (!append) {
+      fixBox.innerHTML = res.corrected && res.total
+        ? `<div class="notice notice--fix">${icons.search}<span>Показаны результаты по запросу «<b>${esc(res.corrected)}</b>» — с учётом опечаток, раскладки клавиатуры и написания латиницей или кириллицей.</span></div>`
+        : '';
+    }
     if (!res.total) {
       grid.outerHTML = `<div class="empty" id="results"><div class="empty__title">Ничего не найдено</div><p>Попробуйте изменить запрос или сбросить фильтры.</p></div>`;
       more.innerHTML = '';
@@ -662,7 +732,7 @@ async function viewProduct(id) {
         ${checkHTML}
         <div class="offer__actions">
           <span class="faint" style="font-size:12.5px">${esc(o.name)}${o.match_method ? ' · ' + esc(MATCH_TEXT[o.match_method] || '') : ''}</span>
-          ${o.url ? `<a class="btn btn--sm" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer nofollow">Открыть в ${esc(o.store_name)} ${icons.ext}</a>` : ''}
+          ${o.url ? `<a class="btn btn--sm" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer nofollow" data-track-store="${esc(o.store)}" data-track-product="${p.id}">Открыть в ${esc(o.store_name)} ${icons.ext}</a>` : ''}
         </div>
       </div>`;
   };
@@ -699,7 +769,9 @@ async function viewProduct(id) {
             <div class="verdict__icon">${verdict.cls ? icons.tag : icons.scale}</div>
             <div><div class="verdict__title num">${esc(verdict.title)}</div>${verdict.sub ? `<div class="verdict__sub">${esc(verdict.sub)}</div>` : ''}</div>
           </div>
-          <div class="pp__basket" id="pp-basket"></div>
+          <div id="pp-analog-hint"></div>
+          <div class="pp__basket"><span class="pp__basket-ctl" id="pp-basket"></span>
+            <button class="btn btn--sm pp__fav" type="button" data-fav="${p.id}" data-fav-text></button></div>
           <div class="offers">${all.map(offerHTML).join('')}</div>
 
           <section class="card panel">
@@ -734,7 +806,11 @@ async function viewProduct(id) {
           </section>
         </div>
       </div>
+      <div id="pp-similar"></div>
     </div></div>`;
+  syncFavButtons(app);
+  track('view', { product_id: p.id });
+  loadSimilar(p);
 
   // Корзина: кнопка «Добавить» или выбор количества
   const basketBox = app.querySelector('#pp-basket');
@@ -785,6 +861,52 @@ async function viewProduct(id) {
     if (!tableBox.hidden && current) tableBox.innerHTML = historyTable(current);
   });
   await loadHistory();
+}
+
+// ------------------------------------------------------------------ аналоги и замена бренда
+const reasonsText = (m) => (m.reasons || []).join(' · ');
+
+function substituteNote(m) {
+  const save = `дешевле на ${money(m.savings_abs)} · ${pct(m.savings_pct)}`;
+  const head = m.same_size
+    ? `<b class="pnote__save">${save}</b>`
+    : `<b class="pnote__save">≈ ${money(m.equiv_price)} за ${esc(m.base_size_text)}</b><span>в пересчёте на ту же фасовку ${save}</span>`;
+  return `${head}${m.reasons && m.reasons.length ? `<span class="faint">Похоже: ${esc(reasonsText(m))}</span>` : ''}`;
+}
+
+function analogueNote(m) {
+  const r = [...(m.reasons || [])];
+  if (m.same_brand) r.unshift('тот же бренд');
+  return r.length ? `<span class="faint">Похоже: ${esc(r.join(' · '))}</span>` : '';
+}
+
+async function loadSimilar(p) {
+  const box = app.querySelector('#pp-similar');
+  if (!box) return;
+  let d;
+  try { d = await api(`/api/products/${p.id}/similar`); } catch { return; }
+  if (!box.isConnected) return;
+  const by = d.has_composition ? 'виду товара, фасовке, жирности, бренду и составу' : 'виду товара, фасовке, жирности и бренду';
+  const subs = d.substitutes.length ? `
+    <section class="section" id="pp-subs">
+      <div class="section__head"><div><h2 class="section__title">${icons.swap}Замена бренда</h2>
+        <p class="section__sub">Похожие товары других брендов, которые дешевле в пересчёте на ту же фасовку. Сравнение — с самой низкой ценой этого товара (${money(p.best_price)})</p></div></div>
+      <div class="grid">${d.substitutes.map((c) => cardHTML(c, { note: substituteNote(c.match) })).join('')}</div>
+    </section>` : '';
+  const an = d.analogues.length ? `
+    <section class="section" id="pp-analogues">
+      <div class="section__head"><div><h2 class="section__title">${d.available ? 'Похожие товары' : 'Аналоги, которые есть в продаже'}</h2>
+        <p class="section__sub">${d.available ? `Подобраны по ${by}` : `Этого товара сейчас нет в продаже. Похожие товары подобраны по ${by}`}</p></div></div>
+      <div class="grid">${d.analogues.map((c) => cardHTML(c, { note: analogueNote(c.match) })).join('')}</div>
+    </section>` : '';
+  box.innerHTML = d.available ? subs + an : an + subs;
+  syncFavButtons(box);
+  const hint = app.querySelector('#pp-analog-hint');
+  if (hint && !d.available) {
+    hint.innerHTML = d.analogues.length
+      ? `<a class="notice notice--link" href="#pp-analogues">${icons.arrow}<span>Товара нет в продаже — посмотрите <b>${num(d.analogues.length)} ${plural(d.analogues.length, 'аналог', 'аналога', 'аналогов')}</b>, которые можно купить сейчас</span></a>`
+      : `<div class="notice">${icons.info}<span>Товара нет в продаже, и похожих товаров в каталоге сейчас не нашлось. Добавьте его в избранное — сообщим, когда он снова появится.</span></div>`;
+  }
 }
 
 function viewNotFound() {

@@ -104,6 +104,37 @@ export function setBasketQty(id, qty) {
 
 export const basketCount = () => getBasket().length;
 
+// ------------------------------------------------------------------ аккаунт (необязательный)
+// Состояние входа: пользователь, id товаров в избранном, число непрочитанных уведомлений.
+export const auth = { user: null, favorites: new Set(), unread: 0, loaded: false };
+
+export function applyAuth(res) {
+  auth.user = (res && res.user) || null;
+  auth.favorites = new Set((res && res.favorites) || []);
+  auth.unread = (res && res.unread) || 0;
+  auth.loaded = true;
+  window.dispatchEvent(new CustomEvent('auth-change'));
+  // события, случившиеся до ответа /api/auth/me (например, просмотр товара при открытии страницы)
+  const queued = trackQueue.splice(0);
+  if (auth.user) queued.forEach(([k, d]) => track(k, d));
+}
+
+export async function loadAuth() {
+  try { applyAuth(await api('/api/auth/me')); } catch { if (!auth.loaded) applyAuth(null); }
+}
+
+// Клики и просмотры записываются только для вошедших пользователей (для рекомендаций)
+const trackQueue = [];
+export function track(kind, data = {}) {
+  if (!auth.loaded) { if (trackQueue.length < 10) trackQueue.push([kind, data]); return; }
+  if (!auth.user) return;
+  fetch('/api/events', {
+    method: 'POST', keepalive: true, credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pricekz' },
+    body: JSON.stringify({ kind, ...data }),
+  }).catch(() => {});
+}
+
 // ------------------------------------------------------------------ подсказки при наведении
 // Элементы с data-tip показывают подсказку при наведении и фокусе; значение всегда продублировано
 // в тексте рядом или в таблице, подсказка только добавляет подробности.
@@ -165,6 +196,11 @@ export const icons = {
   warn: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.5 14 13H2L8 2.5Z" stroke-linejoin="round"/><path d="M8 6.5v3M8 11.2v.1" stroke-linecap="round"/></svg>',
   cross: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.2"/><path d="m5.8 5.8 4.4 4.4M10.2 5.8l-4.4 4.4" stroke-linecap="round"/></svg>',
   question: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.2"/><path d="M6.4 6.3a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.6-.7 1.1v.3M8 11.2v.1" stroke-linecap="round"/></svg>',
+  heart: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 13.5S2.5 10.2 2.5 6.2A2.9 2.9 0 0 1 8 4.8a2.9 2.9 0 0 1 5.5 1.4c0 4-5.5 7.3-5.5 7.3Z" stroke-linejoin="round"/></svg>',
+  heartFill: '<svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.6"><path d="M8 13.5S2.5 10.2 2.5 6.2A2.9 2.9 0 0 1 8 4.8a2.9 2.9 0 0 1 5.5 1.4c0 4-5.5 7.3-5.5 7.3Z" stroke-linejoin="round"/></svg>',
+  bell: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 11.5V7.2a4 4 0 0 1 8 0v4.3l1.2 1.2H2.8L4 11.5ZM6.6 14a1.5 1.5 0 0 0 2.8 0" stroke-linejoin="round" stroke-linecap="round"/></svg>',
+  user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5.6" r="2.7"/><path d="M2.8 14c.6-2.6 2.7-4.2 5.2-4.2s4.6 1.6 5.2 4.2" stroke-linecap="round"/></svg>',
+  swap: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5h9.5M10 2.5 12.5 5 10 7.5M13 11H3.5M6 8.5 3.5 11 6 13.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 // ------------------------------------------------------------------ проверка скидки: тексты

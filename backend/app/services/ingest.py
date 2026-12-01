@@ -223,10 +223,13 @@ def save_images(session: Session, offers: list[ScrapedOffer], now) -> None:
                     .execution_options(synchronize_session=False))
 
 
+_COMPOSITION = ("ingredients", "kcal", "protein", "fat", "carbs")
+
+
 def _fields(o: ScrapedOffer, cat_ids: dict[str, int]) -> dict:
     size_value = o.size.value if o.size.known else None
     size_unit = o.size.unit if o.size.known else None
-    return {
+    fields = {
         "source_id": o.source_id,
         "name": o.name[:500],
         "brand": (o.brand or None) and o.brand[:200],
@@ -246,6 +249,14 @@ def _fields(o: ScrapedOffer, cat_ids: dict[str, int]) -> dict:
         "promo_ends": o.promo_ends,
         "is_markdown": o.is_markdown,
     }
+    # Состав попадает в отпечаток, только если он есть: у магазинов без состава отпечаток прежний,
+    # и появление этих полей не вызывает лишнего пересопоставления
+    nutri = o.nutrition or {}
+    if o.ingredients or nutri:
+        fields["ingredients"] = (o.ingredients or None) and o.ingredients[:1000]
+        for key in ("kcal", "protein", "fat", "carbs"):
+            fields[key] = nutri.get(key)
+    return fields
 
 
 def _digest(fields: dict) -> str:
@@ -256,6 +267,9 @@ def _digest(fields: dict) -> str:
 def _set_fields(sp: StoreProduct, fields: dict) -> None:
     for key, value in fields.items():
         setattr(sp, key, value)
+    if "ingredients" not in fields:  # состав больше не публикуется (без чтения старого значения из базы)
+        for key in _COMPOSITION:
+            setattr(sp, key, None)
 
 
 def _sync_discount(session: Session, sp: StoreProduct, o: ScrapedOffer, ep: DiscountEpisode | None, now) -> None:

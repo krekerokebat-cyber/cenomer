@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import DEFAULT_MIN_INTERVAL, MIN_INTERVAL_MIN, settings
@@ -14,6 +14,7 @@ from ..models import (
     AppSetting,
     Category,
     DiscountEpisode,
+    Favorite,
     LogEntry,
     MatchBlock,
     MatchSuggestion,
@@ -22,6 +23,8 @@ from ..models import (
     ScrapeRun,
     Store,
     StoreProduct,
+    User,
+    UserEvent,
 )
 from ..normalize import query_variants
 from ..services import products as product_service
@@ -518,3 +521,85 @@ def rematch(session: Session = Depends(get_session)):
     session.commit()
     log_event("info", "admin", "Запрошено пересопоставление всех товаров")
     return {"ok": True, "queued": True, "dispatch": _dispatch_external()}
+
+
+# ------------------------------------------------------------------ пользователи
+EVENT_LABELS = {"view": "Просмотр карточки", "store_click": "Переход в магазин", "search": "Поиск",
+                "fav_add": "Добавил в избранное", "fav_remove": "Убрал из избранного"}
+
+
+@router.get("/users", dependencies=guard)
+def users_list(q: str | None = Query(None, max_length=100), page: int = Query(1, ge=1, le=10000),
+               page_size: int = Query(30, ge=1, le=100), session: Session = Depends(get_session)):
+    since = utcnow() - timedelta(days=30)
+    favs = select(Favorite.user_id, func.count().label("n")).group_by(Favorite.user_id).subquery()
+    evs = (select(UserEvent.user_id, func.count().label("n"),
+                  func.sum(case((UserEvent.kind == "store_click", 1), else_=0)).label("clicks"))
+           .where(UserEvent.created_at >= since).group_by(UserEvent.user_id).subquery())
+    stmt = select(User, favs.c.n, evs.c.n, evs.c.clicks).outerjoin(favs, favs.c.user_id == User.id) \
+        .outerjoin(evs, evs.c.user_id == User.id)
+    if q and q.strip():
+        stmt = stmt.where(User.email.like(f"%{q.strip().lower()}%"))
+    total = session.scalar(select(func.count()).select_from(User).where(
+        User.email.like(f"%{q.strip().lower()}%") if q and q.strip() else True)) or 0
+    rows = session.execute(stmt.order_by(func.coalesce(User.last_seen_at, User.created_at).desc(), User.id.desc())
+                           .offset((page - 1) * page_size).limit(page_size)).all()
+    top = session.execute(
+        select(Favorite.product_id, Product.name, func.count().label("n"))
+        .join(Product, Product.id == Favorite.product_id).group_by(Favorite.product_id, Product.name)
+        .order_by(func.count().desc(), Favorite.product_id).limit(10)).all()
+    return {
+        "items": [{"id": u.id, "email": u.email, "created_at": iso(u.created_at), "last_seen_at": iso(u.last_seen_at),
+                   "is_active": u.is_active, "favorites": int(nf or 0), "events_30d": int(ne or 0),
+                   "store_clicks_30d": int(nc or 0)} for u, nf, ne, nc in rows],
+        "total": total, "page": page, "page_size": page_size,
+        "totals": {"users": session.scalar(select(func.count()).select_from(User)) or 0,
+                   "active_30d": session.scalar(select(func.count()).select_from(User)
+                                                .where(User.last_seen_at >= since)) or 0,
+                   "favorites": session.scalar(select(func.count()).select_from(Favorite)) or 0},
+        "top_favorites": [{"product_id": pid, "name": name, "users": int(n)} for pid, name, n in top],
+    }
+
+
+@router.get("/users/{user_id}", dependencies=guard)
+def user_detail(user_id: int, session: Session = Depends(get_session)):
+    u = session.get(User, user_id)
+    if u is None:
+        raise HTTPException(404, "Пользователь не найден")
+    ctx = Ctx(session)
+    favs = session.execute(
+        select(Favorite, Product.name, Product.best_price, Product.is_active)
+        .join(Product, Product.id == Favorite.product_id).where(Favorite.user_id == u.id)
+        .order_by(Favorite.created_at.desc())).all()
+    # часто отслеживаемые: просмотры, переходы в магазин и избранное по каждому товару
+    tracked = session.execute(
+        select(UserEvent.product_id, Product.name, func.count().label("n"),
+               func.sum(case((UserEvent.kind == "view", 1), else_=0)),
+               func.sum(case((UserEvent.kind == "store_click", 1), else_=0)),
+               func.max(UserEvent.created_at))
+        .join(Product, Product.id == UserEvent.product_id)
+        .where(UserEvent.user_id == u.id, UserEvent.kind.in_(("view", "store_click")))
+        .group_by(UserEvent.product_id, Product.name).order_by(func.count().desc()).limit(20)).all()
+    searches = session.execute(
+        select(UserEvent.query, func.count(), func.max(UserEvent.created_at))
+        .where(UserEvent.user_id == u.id, UserEvent.kind == "search")
+        .group_by(UserEvent.query).order_by(func.count().desc()).limit(15)).all()
+    events = session.execute(
+        select(UserEvent, Product.name).outerjoin(Product, Product.id == UserEvent.product_id)
+        .where(UserEvent.user_id == u.id).order_by(UserEvent.created_at.desc(), UserEvent.id.desc()).limit(150)).all()
+    by_kind = dict(session.execute(select(UserEvent.kind, func.count()).where(UserEvent.user_id == u.id)
+                                   .group_by(UserEvent.kind)).all())
+    return {
+        "user": {"id": u.id, "email": u.email, "created_at": iso(u.created_at), "last_login_at": iso(u.last_login_at),
+                 "last_seen_at": iso(u.last_seen_at), "is_active": u.is_active},
+        "counts": {k: int(v) for k, v in by_kind.items()},
+        "favorites": [{"product_id": f.product_id, "name": name, "added_at": iso(f.created_at),
+                       "price_at_add": r(f.price_at_add), "price_now": r(price), "is_active": bool(active)}
+                      for f, name, price, active in favs],
+        "tracked": [{"product_id": pid, "name": name, "total": int(n), "views": int(v or 0), "clicks": int(c or 0),
+                     "last_at": iso(t)} for pid, name, n, v, c, t in tracked],
+        "searches": [{"query": qq, "count": int(n), "last_at": iso(t)} for qq, n, t in searches],
+        "events": [{"kind": e.kind, "label": EVENT_LABELS.get(e.kind, e.kind), "product_id": e.product_id,
+                    "product_name": name, "store": ctx.store_code(e.store_id), "query": e.query,
+                    "created_at": iso(e.created_at)} for e, name in events],
+    }

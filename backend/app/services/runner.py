@@ -14,6 +14,7 @@ from ..models import ScrapeRun, Store
 from ..scrapers.base import ScrapeContext
 from ..scrapers.registry import get_scraper_class
 from ..timeutil import utcnow
+from . import notify
 from . import products as product_service
 from .ingest import ingest_offers
 from .logs import log_event
@@ -186,6 +187,13 @@ def postprocess(session, stats):
         session.commit()
     product_service.recompute(session, set(stats.affected_product_ids))
     session.commit()
+    try:  # уведомления не должны ломать сбор цен
+        restocked = notify.after_scrape(session)
+        if restocked:
+            log_event("info", "worker", f"Уведомления «снова в продаже»: {restocked}")
+    except Exception:
+        session.rollback()
+        log_event("error", "worker", "Ошибка проверки наличия товаров из избранного", traceback.format_exc())
     return mstats
 
 

@@ -13,11 +13,13 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_session
 from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoredImage, StoreProduct
-from ..normalize import query_variants
 from ..services import analytics as analytics_service
 from ..services import assortment
 from ..services import basket as basket_service
 from ..services import discounts
+from ..services import promos as promos_service
+from ..services import search as search_service
+from ..services import similar, users
 from ..timeutil import iso, utcnow
 from .serializers import Ctx, linked_json, load_offers, offer_json, product_card, r
 
@@ -66,12 +68,21 @@ def _like_escape(w: str) -> str:
     return w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _search_condition(q: str):
-    conds = []
-    for words in query_variants(q):
-        if words:
-            conds.append(and_(*[Product.search_text.like(f"%{_like_escape(w)}%", escape="\\") for w in words]))
-    return or_(*conds) if conds else None
+def _search_condition(session: Session, q: str):
+    """Условие поиска и план запроса (исправленные опечатки и раскладка — services/search.py).
+    Каждое слово запроса должно найтись хотя бы в одном из своих вариантов написания."""
+    def cond_for(alternatives, prefix="%"):
+        return and_(*[or_(*[Product.search_text.like(f"{prefix}{_like_escape(a)}%", escape="\\") for a in alts])
+                      for alts in alternatives])
+
+    def has_results(alternatives) -> bool:
+        return session.scalar(select(Product.id).where(_visible(), cond_for(alternatives)).limit(1)) is not None
+
+    pl = search_service.plan(session, q, has_results=has_results)
+    if pl is None:
+        return None, None
+    pl.word_start = cond_for(pl.alternatives, prefix="% ")  # каждое слово найдено с начала слова
+    return cond_for(pl.alternatives), pl
 
 
 @router.get("/health")
@@ -132,8 +143,9 @@ def meta(session: Session = Depends(get_session)):
 def _filtered(q: str | None, store: str | None, category: str | None, min_price: float | None,
               max_price: float | None, min_discount: float | None, compare: bool, session: Session):
     stmt = select(Product).where(_visible())
+    pl = None
     if q and q.strip():
-        cond = _search_condition(q)
+        cond, pl = _search_condition(session, q)
         if cond is not None:
             stmt = stmt.where(cond)
     if store:
@@ -153,10 +165,10 @@ def _filtered(q: str | None, store: str | None, category: str | None, min_price:
         stmt = stmt.where(Product.max_discount_pct >= min_discount)
     if compare:
         stmt = stmt.where(_comparable())
-    return stmt
+    return stmt, pl
 
 
-def _order(stmt, sort: str, q: str | None):
+def _order(stmt, sort: str, pl: "search_service.Plan | None"):
     nulls_last = lambda col: case((col.is_(None), 1), else_=0)  # noqa: E731
     if sort == "price_asc":
         return stmt.order_by(nulls_last(Product.best_price), Product.best_price.asc(), Product.id)
@@ -172,12 +184,13 @@ def _order(stmt, sort: str, q: str | None):
         return stmt.order_by(Product.name, Product.id)
     if sort == "updated":
         return stmt.order_by(nulls_last(Product.last_price_change_at), Product.last_price_change_at.desc(), Product.id)
-    # relevance: сравнимые и со скидкой выше, затем по цене
+    # relevance: все слова запроса найдены с начала слова («кола» в «Coca-Cola», а не в «шоколад»),
+    # название начинается с первого слова, затем сравнимые и со скидкой, затем по цене
     order = [Product.has_comparison.desc(), Product.active_offers.desc()]
-    if q:
-        words = [w for w in q.lower().split() if w]
-        if words:
-            order.insert(0, case((Product.search_text.like(f" {_like_escape(words[0])}%", escape="\\"), 0), else_=1))
+    if pl is not None and pl.words:
+        order.insert(0, case((Product.search_text.like(f" {_like_escape(pl.words[0])}%", escape="\\"), 0), else_=1))
+        if getattr(pl, "word_start", None) is not None:
+            order.insert(0, case((pl.word_start, 0), else_=1))
     return stmt.order_by(*order, nulls_last(Product.max_discount_pct), Product.best_price.asc(), Product.id)
 
 
@@ -197,9 +210,9 @@ def list_products(
 ):
     if sort not in SORTS:
         sort = "relevance"
-    stmt = _filtered(q, store, category, min_price, max_price, min_discount, compare, session)
+    stmt, pl = _filtered(q, store, category, min_price, max_price, min_discount, compare, session)
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = list(session.scalars(_order(stmt, sort, q).offset((page - 1) * page_size).limit(page_size)))
+    rows = list(session.scalars(_order(stmt, sort, pl).offset((page - 1) * page_size).limit(page_size)))
     items = _cards(session, rows, Ctx(session))
     return {
         "items": items,
@@ -207,21 +220,65 @@ def list_products(
         "page": page,
         "page_size": page_size,
         "pages": (total + page_size - 1) // page_size,
+        "corrected": pl.corrected if pl and total else None,
     }
 
 
 @router.get("/suggest")
 def suggest(q: str = Query(..., min_length=1, max_length=100), session: Session = Depends(get_session)):
-    cond = _search_condition(q)
+    cond, pl = _search_condition(session, q)
     if cond is None:
         return {"items": []}
-    stmt = _order(select(Product).where(_visible(), cond), "relevance", q).limit(8)
+    stmt = _order(select(Product).where(_visible(), cond), "relevance", pl).limit(8)
     ctx = Ctx(session)
-    return {"items": [{
+    items = [{
         "id": p.id, "name": p.name, "image_url": p.image_url, "best_price": r(p.best_price),
         "best_store": ctx.store_code(p.best_store_id), "has_comparison": p.has_comparison,
         "size_text": p.size_text,
-    } for p in session.scalars(stmt)]}
+    } for p in session.scalars(stmt)]
+    return {"items": items, "corrected": pl.corrected if items else None}
+
+
+@router.get("/products/{product_id}/similar")
+def product_similar(product_id: int, session: Session = Depends(get_session)):
+    """Аналоги (похожие товары, которые сейчас продаются) и замена бренда (дешевле в пересчёте
+    на ту же фасовку). Как считается похожесть — services/similar.py."""
+    p = session.get(Product, product_id)
+    if p is None or p.is_hidden:
+        raise HTTPException(404, "Товар не найден")
+    base = similar.product_features(session, p)
+    subs = similar.substitutes(session, p, base=base) if p.is_active else []
+    analog = similar.analogues(session, p, base=base)
+    ids = list(dict.fromkeys([x["product_id"] for x in subs + analog]))
+    prods = {x.id: x for x in session.scalars(select(Product).where(Product.id.in_(ids), _visible()))} if ids else {}
+    cards = {c["id"]: c for c in _cards(session, list(prods.values()), Ctx(session))}
+
+    def merge(lst):
+        return [dict(cards[x["product_id"]], match=x) for x in lst if x["product_id"] in cards]
+
+    return {"available": bool(p.is_active and users.is_available(session, p.id)),
+            "has_composition": base.comp is not None,
+            "substitutes": merge(subs), "analogues": merge(analog)}
+
+
+@router.get("/substitutes")
+def basket_substitutes(ids: str = Query("", max_length=2000), session: Session = Depends(get_session)):
+    """Лучшая замена бренда для каждого товара списка (корзины): {id: замена или null}."""
+    wanted = [pid for pid, _ in basket_service.parse_items(ids)][:40]
+    prods = {p.id: p for p in session.scalars(select(Product).where(Product.id.in_(wanted), _visible()))} if wanted else {}
+    best: dict[int, dict] = {}
+    for pid in wanted:
+        p = prods.get(pid)
+        if p is None:
+            continue
+        subs = similar.substitutes(session, p, limit=1)
+        if subs:
+            best[pid] = subs[0]
+    sub_ids = {x["product_id"] for x in best.values()}
+    sub_prods = list(session.scalars(select(Product).where(Product.id.in_(sub_ids)))) if sub_ids else []
+    cards = {c["id"]: c for c in _cards(session, sub_prods, Ctx(session))}
+    return {"items": {str(pid): dict(cards[x["product_id"]], match=x) for pid, x in best.items()
+                      if x["product_id"] in cards}}
 
 
 @router.get("/products/{product_id}")
@@ -354,6 +411,32 @@ def analytics(days: int = Query(30), session: Session = Depends(get_session)):
         cards = _cards(session, [prods[i] for i in ids if i in prods], Ctx(session))
     data["real_discounts"] = cards
     return data
+
+
+@router.get("/promos/summary")
+def promos_summary(days: int = Query(90), session: Session = Depends(get_session)):
+    """Архив акций: как часто магазины проводят и повторяют акции (services/promos.py)."""
+    if days not in promos_service.PERIODS:
+        raise HTTPException(400, "Период может быть 30, 90 или 365 дней")
+    return promos_service.summary(session, days)
+
+
+@router.get("/promos/archive")
+def promos_archive(store: str | None = Query(None, max_length=32), category: str | None = None,
+                   q: str | None = Query(None, max_length=100), page: int = Query(1, ge=1, le=10000),
+                   page_size: int = Query(30, ge=1, le=60), session: Session = Depends(get_session)):
+    """Завершившиеся акции, новые сверху."""
+    cat_id = None
+    if category:
+        cat = session.scalar(select(Category).where(Category.slug == category))
+        if cat is None:
+            raise HTTPException(404, "Категория не найдена")
+        cat_id = cat.id
+    cond = None
+    if q and q.strip():
+        cond, _pl = _search_condition(session, q)
+    return promos_service.archive(session, store=store or None, category_id=cat_id, product_ids_cond=cond,
+                                  page=page, page_size=page_size)
 
 
 @router.get("/basket")

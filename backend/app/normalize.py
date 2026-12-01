@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -352,6 +353,18 @@ def query_variants(q: str) -> list[list[str]]:
     if not words:
         return []
     return [words, [translit(w) for w in words], [phonetic(w) for w in words if phonetic(w)]]
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def clean_ingredients(raw) -> str | None:
+    """Состав из карточки магазина без HTML-разметки, не длиннее 1000 символов."""
+    if not raw or not isinstance(raw, str):
+        return None
+    s = html.unescape(_TAG_RE.sub(" ", raw))
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:1000] or None
 
 
 def name_hash(name: str) -> str:

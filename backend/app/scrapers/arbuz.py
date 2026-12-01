@@ -13,7 +13,7 @@ import json
 import os
 import re
 
-from ..normalize import barcode_from_filename, clean, normalize_gtin, parse_size, Size
+from ..normalize import barcode_from_filename, clean, clean_ingredients, normalize_gtin, parse_size, Size
 from .base import BaseScraper, ScrapedOffer, ScrapeResult, discount_from_prices
 from .http import ScrapeError
 
@@ -188,6 +188,22 @@ class ArbuzScraper(BaseScraper):
                         return val or None
         return None
 
+    @staticmethod
+    def _nutrition(raw: dict) -> dict | None:
+        """Пищевая ценность на 100 г: {'fats': '1,3', 'kcal': '316', 'carbs': '63,3', 'protein': '11,5'}."""
+        n = raw.get("nutrition")
+        if not isinstance(n, dict):
+            return None
+        out = {}
+        for src, dst in (("kcal", "kcal"), ("protein", "protein"), ("fats", "fat"), ("carbs", "carbs")):
+            try:
+                v = float(str(n.get(src)).replace(",", ".").strip())
+            except (TypeError, ValueError):
+                continue
+            if 0 <= v <= (1000 if dst == "kcal" else 100):
+                out[dst] = round(v, 2)
+        return out or None
+
     def _parse_product(self, raw: dict, top_category: str) -> ScrapedOffer | None:
         name = clean(raw.get("name"))
         price = raw.get("priceActual")
@@ -237,4 +253,6 @@ class ArbuzScraper(BaseScraper):
             promo_label=label,
             is_available=bool(raw.get("isAvailable")) and not bool(raw.get("isComingSoon")),
             is_markdown=is_markdown,
+            ingredients=clean_ingredients(raw.get("ingredients") or raw.get("compound")),
+            nutrition=self._nutrition(raw),
         )
