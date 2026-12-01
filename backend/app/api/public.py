@@ -4,13 +4,15 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_session
-from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoreProduct
+from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoredImage, StoreProduct
 from ..normalize import query_variants
 from ..services import analytics as analytics_service
 from ..services import assortment
@@ -76,6 +78,20 @@ def _search_condition(q: str):
 def health(session: Session = Depends(get_session)):
     session.execute(select(1))
     return {"status": "ok", "time": iso(utcnow())}
+
+
+_IMAGE_NAME_RE = re.compile(r"([0-9a-f]{32})\.(webp|jpg|png)")
+
+
+@router.get("/images/{name}")
+def stored_image(name: str, session: Session = Depends(get_session)):
+    """Фото, вырезанное из каталога-картинки (A-Store). Ключ — хеш содержимого, поэтому кешируется навсегда."""
+    m = _IMAGE_NAME_RE.fullmatch(name)
+    img = session.get(StoredImage, m.group(1)) if m else None
+    if img is None:
+        raise HTTPException(404, "Фото не найдено")
+    return Response(img.data, media_type=img.mime,
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 @router.get("/meta")

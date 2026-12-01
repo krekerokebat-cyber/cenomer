@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -246,6 +247,19 @@ class MatchBlock(Base):
     a_id: Mapped[int] = mapped_column(ForeignKey("store_products.id", ondelete="CASCADE"))
     b_id: Mapped[int] = mapped_column(ForeignKey("store_products.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class StoredImage(Base):
+    """Фото, которые сервис хранит сам: у A-Store фото товара есть только внутри каталога-картинки,
+    поэтому при сборе оно вырезается и хранится здесь. Ключ — хеш содержимого."""
+
+    __tablename__ = "stored_images"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mime: Mapped[str] = mapped_column(String(32))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class AssortmentLink(Base):

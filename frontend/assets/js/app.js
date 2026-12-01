@@ -637,10 +637,14 @@ async function viewProduct(id) {
         </div>` : '';
     const lk = o.link;
     if (lk && lk.kind === 'variants') return variantsHTML(o, isBest);
+    const piece = !lk && /^1 шт, /.test(o.size_text || '') ? o.size_text.slice(6) : null;
     const linkHTML = lk ? `
         <div class="offer__link">
           <span>Цена акции «в ассортименте» на тот же бренд и фасовку. Какие вкусы или виды в неё входят, магазин не указывает.</span>
           ${lk.product_id && lk.product_id !== p.id ? `<a href="/product/${lk.product_id}" data-link>Все варианты этой акции →</a>` : ''}
+        </div>` : piece ? `
+        <div class="offer__link">
+          <span>Цена за 1 штуку весом ${esc(piece)}: магазин считает её по максимальному весу, итоговая сумма зависит от фактического веса. Цена за кг — по максимальному весу.</span>
         </div>` : '';
     return `
       <div class="offer ${isBest ? 'is-best' : ''} ${o.is_active ? '' : 'is-inactive'}">

@@ -1,6 +1,7 @@
 """Базовый интерфейс парсера. Новый магазин = новый подкласс + регистрация в registry.py."""
 from __future__ import annotations
 
+import hashlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date
@@ -33,6 +34,17 @@ class ScrapedOffer:
     promo_ends: date | None = None
     is_available: bool | None = None
     is_markdown: bool = False
+    # Фото, которое сервис хранит сам (например, вырезанное из каталога-картинки);
+    # image_url тогда указывает на /api/images/<ключ>
+    image_data: bytes | None = None
+
+
+IMAGES_PATH = "/api/images/"
+
+
+def stored_image_url(data: bytes, ext: str) -> str:
+    """Адрес хранимого фото: ключ — хеш содержимого, поэтому одно фото хранится один раз."""
+    return f"{IMAGES_PATH}{hashlib.sha256(data).hexdigest()[:32]}.{ext}"
 
 
 @dataclass

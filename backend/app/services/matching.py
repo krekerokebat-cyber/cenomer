@@ -49,6 +49,7 @@ MAX_SUGGESTIONS = 1000
 _MATCH_COLUMNS = (
     StoreProduct.id, StoreProduct.store_id, StoreProduct.product_id, StoreProduct.name, StoreProduct.brand,
     StoreProduct.barcode, StoreProduct.is_weighted, StoreProduct.is_markdown, StoreProduct.is_active,
+    StoreProduct.size_value, StoreProduct.size_text,
     StoreProduct.match_locked, StoreProduct.match_method, StoreProduct.match_score,
 )
 
@@ -67,7 +68,13 @@ def _parse(sp: StoreProduct) -> tuple[Parsed, set[str], str]:
     quoted = extract_quoted_brands(sp.name)
     brands = [sp.brand] if sp.brand else quoted
     multi = len(quoted) > 1 or (sp.brand is not None and "," in sp.brand)
-    size = Size(1000.0, "g", "1 кг", per_kg=True) if sp.is_weighted else parse_size(sp.name)
+    if sp.is_weighted:
+        size = Size(1000.0, "g", "1 кг", per_kg=True)
+    elif sp.size_value is None and sp.size_text:
+        # магазин сообщил диапазон (например, штука 0,7–0,9 кг) — точной фасовки нет
+        size = Size(None, None, sp.size_text, is_range=True)
+    else:
+        size = parse_size(sp.name)
     keys = {k for k in (brand_key(b) for b in brands) if k}
     parts = {phonetic(w)[:5] for b in brands for w in norm_text(b).split() if phonetic(w)}
     parsed = Parsed(

@@ -4,20 +4,23 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, load_only
 
 from ..categories import category_ids_by_slug, map_category_slug
-from ..models import DiscountEpisode, PriceHistory, Product, Store, StoreProduct
+from ..models import DiscountEpisode, PriceHistory, Product, Store, StoredImage, StoreProduct
 from ..normalize import format_size, unit_price
-from ..scrapers.base import ScrapedOffer
+from ..scrapers.base import IMAGES_PATH, ScrapedOffer
 from ..timeutil import utcnow
 
 # Сколько успешных полных сборов подряд товар должен отсутствовать, чтобы считаться исчезнувшим.
 MISSING_RUNS_TO_DISAPPEAR = 2
 # Защита от ложного «исчезновения» всего каталога при сбое вёрстки.
 MIN_SEEN_SHARE = 0.5
+# Хранимые фото, которые давно не встречались при сборе, удаляются (место в бесплатной базе)
+STORED_IMAGE_KEEP_DAYS = 180
 
 # Колонки, которые читаются из базы при повторном сборе. Описательные поля (название, ссылки,
 # фото...) не читаются: их изменение определяется по content_hash. Это в разы уменьшает трафик
@@ -60,6 +63,7 @@ def ingest_offers(session: Session, store: Store, run_id: int | None, offers: li
     stats = IngestStats(new_product_ids=[])
     now = utcnow()
     cat_ids = category_ids_by_slug(session)
+    save_images(session, offers, now)
     session.flush()
     existing: dict[str, StoreProduct] = {
         sp.external_id: sp for sp in session.scalars(
@@ -196,6 +200,27 @@ def ingest_offers(session: Session, store: Store, run_id: int | None, offers: li
         .execution_options(synchronize_session=False)
     )
     return stats
+
+
+def save_images(session: Session, offers: list[ScrapedOffer], now) -> None:
+    """Сохраняет фото, которые парсер передал содержимым (image_data), под ключом из image_url.
+    Одинаковое фото хранится один раз; давно не встречавшиеся фото удаляются."""
+    found: dict[str, tuple[bytes, str]] = {}
+    for o in offers:
+        if o.image_data and o.image_url and o.image_url.startswith(IMAGES_PATH):
+            key, _, ext = o.image_url[len(IMAGES_PATH):].partition(".")
+            found[key] = (o.image_data, ext or "webp")
+    if not found:
+        return
+    known = set(session.scalars(select(StoredImage.key).where(StoredImage.key.in_(list(found)))))
+    for key, (data, ext) in found.items():
+        if key not in known:
+            session.add(StoredImage(key=key, mime=f"image/{ext}", data=data, created_at=now, last_used_at=now))
+    if known:
+        session.execute(update(StoredImage).where(StoredImage.key.in_(list(known))).values(last_used_at=now)
+                        .execution_options(synchronize_session=False))
+    session.execute(delete(StoredImage).where(StoredImage.last_used_at < now - timedelta(days=STORED_IMAGE_KEEP_DAYS))
+                    .execution_options(synchronize_session=False))
 
 
 def _fields(o: ScrapedOffer, cat_ids: dict[str, int]) -> dict:

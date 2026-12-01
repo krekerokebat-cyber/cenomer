@@ -144,6 +144,27 @@ class ArbuzScraper(BaseScraper):
         return url.replace("%w", "400").replace("%h", "400")
 
     @staticmethod
+    def _piece_size(raw: dict) -> Size | None:
+        """Весовой товар, который продаётся штуками («Форель … 300/400 кг», «Капуста цветная, кг»).
+        Arbuz пишет: «Цена за штуку указана с учетом максимального веса», поэтому цена — за одну
+        штуку весом pieceWeightMin–pieceWeightMax кг, а цена за кг = цена / pieceWeightMax.
+        None — товар не такой; пустой Size — такой, но вес штуки неизвестен."""
+        if not raw.get("isWeighted") or (raw.get("measure") or "").strip().lower() != "шт":
+            return None
+        try:
+            lo = float(raw.get("pieceWeightMin") or 0)
+            hi = float(raw.get("pieceWeightMax") or 0)
+        except (TypeError, ValueError):
+            return Size()
+        hi = hi or lo
+        if hi <= 0:
+            return Size()
+        lo = lo if 0 < lo < hi else hi
+        kg = lambda v: f"{v:.3f}".rstrip("0").rstrip(".").replace(".", ",")  # noqa: E731
+        weight = f"{kg(lo)}–{kg(hi)} кг" if lo < hi else f"{kg(hi)} кг"
+        return Size(round(hi * 1000, 1), "g", f"1 шт, {weight}", is_range=True)
+
+    @staticmethod
     def _barcode(raw: dict) -> str | None:
         code = normalize_gtin(str(raw.get("barcode") or ""))
         if code:
@@ -183,7 +204,11 @@ class ArbuzScraper(BaseScraper):
         category_raw = " / ".join(levels) if levels else top_category
 
         weighted = bool(raw.get("isWeighted")) and (raw.get("measure") or "").strip().lower() == "кг"
-        size = Size(1000.0, "g", "1 кг", per_kg=True) if weighted else parse_size(name)
+        piece = None if weighted else self._piece_size(raw)
+        if weighted:
+            size = Size(1000.0, "g", "1 кг", per_kg=True)
+        else:
+            size = piece if piece is not None else parse_size(name)
 
         is_markdown = name.lower().startswith("дисконт")
         label = clean(raw.get("saleLabel")) or None

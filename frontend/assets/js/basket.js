@@ -93,12 +93,18 @@ export async function viewBasket(ctx) {
           ? ` <small title="Самый дешёвый из вариантов того же бренда и фасовки">${o.link.count > 1 ? `из ${o.link.count} ${plural(o.link.count, 'варианта', 'вариантов', 'вариантов')}` : 'похожий вариант'}</small>`
           : ' <small title="Акция на несколько вкусов или видов — какие именно, магазин не указывает">в ассортименте</small>');
       const offers = it.offers.map((o) => `<span class="bitem__offer ${o.store === it.best_store ? 'is-best' : ''}"><i class="store-dot" style="background:${esc(color(o.store))}"></i>${esc(storeName(o.store))} <b class="num">${money(o.price)}</b>${o.old_price ? ` <s class="num">${money(o.old_price)}</s>` : ''}${o.promo_ends ? ` <small>до ${esc(dateShort(o.promo_ends))}</small>` : ''}${tag(o)}</span>`).join('');
+      // страница товара в магазине, где он дешевле всего (для связи «в ассортименте» — страница акции или варианта)
+      const best = it.offers.find((o) => o.store === it.best_store);
+      const open = best && best.url
+        ? `<a class="btn btn--sm bitem__open" href="${esc(best.url)}" target="_blank" rel="noopener noreferrer nofollow" title="Страница товара на сайте магазина">Открыть в ${esc(storeName(best.store))} ${icons.ext}</a>`
+        : '';
       return `
         <div class="bitem ${it.best_store ? '' : 'is-missing'}">
           <a class="bitem__img" href="/product/${it.product_id}" data-link>${it.image_url ? `<img src="${esc(it.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="noimg">Нет фото</span>'}</a>
           <div class="bitem__body">
             <a class="bitem__name" href="/product/${it.product_id}" data-link>${esc(it.name)}</a>
             <div class="bitem__meta">${it.size_text ? `<span class="faint">${esc(it.size_text)}</span>` : ''}${offers || '<span class="faint">Сейчас нет в продаже ни в одном магазине</span>'}</div>
+            ${open}
           </div>
           <div class="stepper" role="group" aria-label="Количество">
             <button type="button" class="btn btn--sm" data-q="${it.requested_id}" data-d="-1" aria-label="Меньше">${icons.minus}</button>

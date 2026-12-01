@@ -28,7 +28,7 @@ from io import BytesIO
 
 from ..normalize import clean, extract_quoted_brands, name_hash, parse_size
 from ..timeutil import parse_date
-from .base import BaseScraper, ScrapedOffer, ScrapeResult, discount_from_prices
+from .base import BaseScraper, ScrapedOffer, ScrapeResult, discount_from_prices, stored_image_url
 from .http import ScrapeError
 from .ocr import OcrEngine, OcrLine, OcrUnavailable, get_engine
 
@@ -215,6 +215,7 @@ class Tag:
     old_thin_img: object
     name_img: object
     box: tuple[int, int, int, int] = (0, 0, 0, 0)  # область ценника на странице (для проверки глазами)
+    photo_img: object = None                       # фото товара из той же ячейки
 
 
 def _runs(flags, min_len: int = 1, max_gap: int = 0) -> list[tuple[int, int]]:
@@ -319,10 +320,44 @@ def find_tags(img) -> list[Tag]:
             if name_bottom - cell_top > 20:
                 region = img.convert("L").crop((cell_left, cell_top, min(W, x1 + 25), name_bottom))
                 name_img = region
+            photo = crop_photo(img, a, (cell_left, name_bottom, min(W, x1 + 25), min(top, y0) - 2))
             tags.append(Tag(price_img, price_raw_img, pct_img, old_img, old_thin_img, name_img,
-                            (cell_left, top, bx1, y1)))
+                            (cell_left, top, bx1, y1), photo))
             cell_left = min(W, x1 + 25)
     return tags
+
+
+PHOTO_MAX_SIDE = 360
+
+
+def crop_photo(img, a, box):
+    """Фото товара в ячейке между подписью и ценником: всё, что не белый фон ячейки
+    и не жёлтый фон страницы. Возвращает картинку или None, если фото не найдено."""
+    import numpy as np
+    x0, y0, x1, y1 = box
+    if x1 - x0 < 80 or y1 - y0 < 80:
+        return None
+    sub = a[y0:y1, x0:x1]
+    R, G, B = sub[..., 0], sub[..., 1], sub[..., 2]
+    background = ((R > 232) & (G > 232) & (B > 232)) | ((R > 200) & (G > 165) & (B < 140) & ((R - B) > 100))
+    fg = ~background
+    h, w = fg.shape
+    # фото — самый высокий сплошной блок строк; строки текста подписи короче и отделены промежутком
+    rows = _runs(fg.sum(axis=1) > max(3, int(w * 0.02)), min_len=1, max_gap=6)
+    if not rows:
+        return None
+    r0, r1 = max(rows, key=lambda r: r[1] - r[0])
+    cols = _runs(fg[r0:r1].sum(axis=0) > max(2, int((r1 - r0) * 0.02)), min_len=1, max_gap=10)
+    if not cols:
+        return None
+    c0, c1 = cols[0][0], cols[-1][1]
+    if r1 - r0 < 60 or c1 - c0 < 60 or (r1 - r0) * (c1 - c0) < 0.12 * w * h:
+        return None  # слишком мелко для фото товара
+    pad = 6
+    crop = img.convert("RGB").crop((x0 + max(0, c0 - pad), y0 + max(0, r0 - pad),
+                                    x0 + min(w, c1 + pad), y0 + min(h, r1 + pad)))
+    crop.thumbnail((PHOTO_MAX_SIDE, PHOTO_MAX_SIDE))
+    return crop
 
 
 @dataclass
@@ -333,6 +368,7 @@ class PageItem:
     pct: int | None
     old: int | None
     old_check: int | None = None
+    photo: object = None
 
     @property
     def valid(self) -> bool:
@@ -362,8 +398,17 @@ def read_page(img, engine: OcrEngine) -> list[PageItem]:
             pct=parse_int(c, percent=True) if t.pct_img is not None else None,
             old=parse_int(o) if t.old_img is not None else None,
             old_check=parse_int(o2) if t.old_thin_img is not None else None,
+            photo=t.photo_img,
         ))
     return items
+
+
+def encode_photo(photo) -> bytes | None:
+    if photo is None:
+        return None
+    buf = BytesIO()
+    photo.save(buf, "WEBP", quality=80, method=6)
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------- парсер
@@ -442,6 +487,7 @@ class AStoreScraper(BaseScraper):
         size = parse_size(name)
         brands = extract_quoted_brands(name)
         first_word = re.split(r"[\s«]", name, maxsplit=1)[0]
+        data = encode_photo(it.photo)
         return ScrapedOffer(
             external_id=f"name:{name_hash(name)}",
             name=name,
@@ -453,6 +499,8 @@ class AStoreScraper(BaseScraper):
             size=size,
             is_weighted=size.per_kg,
             url=url,
+            image_url=stored_image_url(data, "webp") if data else None,
+            image_data=data,
             promo_label="Каталог акций",
             promo_starts=starts,
             promo_ends=ends,

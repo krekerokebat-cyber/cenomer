@@ -82,8 +82,15 @@ _NUM = r"\d+(?:[.,]\d+)?"
 _RANGE_RE = re.compile(rf"(?<![\d.,])({_NUM})\s*[-–]\s*({_NUM})\s*({_UNIT_RE})(?![a-zа-я])", re.I)
 _MULTI_RE = re.compile(rf"(?<![\d.,])(\d+)\s*[xх×*]\s*({_NUM})\s*({_UNIT_RE})(?![a-zа-я])", re.I)
 _MULTI2_RE = re.compile(rf"(?<![\d.,])({_NUM})\s*({_UNIT_RE})\s*[xх×*]\s*(\d+)(?![\d])", re.I)
-_SIZE_RE = re.compile(rf"(?<![\d.,])({_NUM})\s*({_UNIT_RE})(?![a-zа-я])", re.I)
+# Число не считается фасовкой, если оно часть дроби или артикула: «300/400 кг» (размер рыбы,
+# цена за кг), «16/20», «1/8 шт» (упаковка в коробе), «U-10 кг» (калибр кальмара).
+_SIZE_RE = re.compile(rf"(?<![\d.,])(?<!\d/)(?<!\d\s/)(?<![a-zа-я]-)({_NUM})\s*({_UNIT_RE})(?![a-zа-я])(?!\s*/\s*м)",
+                      re.I)  # «200 г/м2» — плотность бумаги, не вес
 _PERKG_RE = re.compile(r"(?:^|[\s,/])(кг|килограмм)\.?\s*$", re.I)
+# «Тетрадь 48 л.», «Альбом 40 л.», «Тряпка 150 л/рул»: здесь «л» — листы, а не литры
+_SHEETS_RE = re.compile(r"тетрад|альбом|блокнот|бумаг|раскраск|скетчбук|ежедневник|листов|тряпк|ролик для чистки|папка для", re.I)
+# Больше 60 кг или 60 л в каталогах продуктов не бывает: это опечатка («гель 750 л») или артикул («74100G»)
+MAX_SIZE = 60000.0
 _PERCENT_RE = re.compile(rf"({_NUM})\s*%")
 
 
@@ -125,11 +132,14 @@ def parse_size(name: str) -> Size:
         unit, mult = _UNIT_MAP[m.group(2).lower()]
         total = int(m.group(3)) * _num(m.group(1)) * mult
         return Size(total, unit, m.group(0).strip())
-    matches = list(_SIZE_RE.finditer(s))
+    sheets = bool(_SHEETS_RE.search(s))
+    matches = [m for m in _SIZE_RE.finditer(s) if not (sheets and m.group(2).lower() == "л")]
     if matches:
         m = matches[-1]  # объём/вес обычно в конце названия
         unit, mult = _UNIT_MAP[m.group(2).lower()]
         val = _num(m.group(1)) * mult
+        if unit in ("g", "ml") and val > MAX_SIZE:
+            return Size()
         if val > 0:
             return Size(val, unit, m.group(0).strip())
     if _PERKG_RE.search(s):
@@ -161,8 +171,9 @@ def _fmt(v: float) -> str:
 
 
 def unit_price(price: float | None, size: Size) -> tuple[float | None, str | None]:
-    """Цена за кг / л / шт."""
-    if price is None or not size.known:
+    """Цена за кг / л / шт. У диапазона («1 шт, 0,7–0,9 кг») value задаётся, только если цена
+    указана именно за этот вес (магазин считает штуку по максимальному весу) — тогда цена за кг верна."""
+    if price is None or size.value is None or size.unit is None or size.value <= 0:
         return None, None
     if size.unit == "g":
         return round(price / size.value * 1000, 2), "кг"

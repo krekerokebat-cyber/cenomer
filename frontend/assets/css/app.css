@@ -516,6 +516,7 @@ main { flex: 1; }
 .bitem__offer.is-best b { color: var(--text); }
 .bitem__offer s { color: var(--text-3); }
 .bitem__offer small { color: var(--text-3); }
+.bitem__open { margin-top: 8px; }
 .bitem__price { text-align: right; }
 .bitem__price b { display: block; font-size: 16px; font-weight: 650; }
 .bitem__price small { color: var(--text-3); font-size: 12px; }
