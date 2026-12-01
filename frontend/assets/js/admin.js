@@ -18,7 +18,7 @@ const STATUS = { success: 'Успешно', partial: 'Частично', failed:
 const statusBadge = (s) => `<span class="status status--${esc(s || 'none')}">${esc(STATUS[s] || 'Нет данных')}</span>`;
 const TRIGGER = { manual: 'вручную', schedule: 'по расписанию' };
 const LEVEL = { error: 'ошибка', warning: 'предупр.', info: 'инфо' };
-const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель' };
+const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель' };
 
 function duration(s) {
   if (s == null) return '—';
@@ -392,7 +392,7 @@ async function viewRuns(box) {
   box.innerHTML = `
     ${head('Запуски сбора', 'История всех запусков парсеров с результатами.')}
     <div class="filters-row">
-      <select class="select" id="f-store"><option value="">Все магазины</option><option value="magnum">Magnum</option><option value="arbuz">Arbuz</option></select>
+      <select class="select" id="f-store"><option value="">Все магазины</option><option value="magnum">Magnum</option><option value="arbuz">Arbuz</option><option value="astore">A-Store</option></select>
       <select class="select" id="f-status"><option value="">Все статусы</option>${Object.entries(STATUS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
     </div>
     <div class="box" style="padding:6px 8px"><div class="table-wrap" id="runs-table"></div></div>
@@ -558,7 +558,7 @@ async function viewProducts(box) {
     ${head('Товары и сопоставления', 'Поиск предложений магазинов. Откройте карточку, чтобы исправить название, категорию или состав совпадения.')}
     <div class="filters-row">
       <input class="input" id="f-q" placeholder="Название, штрихкод или № карточки">
-      <select class="select" id="f-store"><option value="">Все магазины</option><option value="magnum">Magnum</option><option value="arbuz">Arbuz</option></select>
+      <select class="select" id="f-store"><option value="">Все магазины</option><option value="magnum">Magnum</option><option value="arbuz">Arbuz</option><option value="astore">A-Store</option></select>
       <select class="select" id="f-matched">
         <option value="">Все</option><option value="yes">Сопоставленные</option><option value="no">Без пары</option><option value="manual">Исправленные вручную</option>
       </select>

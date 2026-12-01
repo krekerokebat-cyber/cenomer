@@ -1,6 +1,7 @@
 # Сбор цен по расписанию на бесплатных серверах GitHub Actions.
 # Каждый проход: собрать магазины, у которых подошёл интервал (Magnum — 60 мин, Arbuz — 180 мин,
-# меняются в админ-панели), выполнить ручные запуски из админки и завершиться.
+# A-Store — 720 мин; меняются в админ-панели), выполнить ручные запуски из админки и завершиться.
+# Каталог акций A-Store опубликован картинками, поэтому ставится движок распознавания Tesseract.
 # Нужен секрет репозитория DATABASE_URL (Settings → Secrets and variables → Actions).
 name: Сбор цен
 
@@ -27,6 +28,7 @@ jobs:
       CITY: almaty
       MAGNUM_INTERVAL_MIN: "60"
       ARBUZ_INTERVAL_MIN: "180"
+      ASTORE_INTERVAL_MIN: "720"
       LOG_LEVEL: INFO
     steps:
       - uses: actions/checkout@v4
@@ -35,10 +37,18 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-ocr.txt
 
       - name: Установка зависимостей
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements.txt -r backend/requirements-ocr.txt
+
+      - name: Установка распознавания текста (для каталога A-Store)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-rus
+          tesseract --version | head -n 1
 
       - name: Проверка настроек
         run: |

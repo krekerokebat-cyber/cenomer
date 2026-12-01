@@ -229,7 +229,7 @@ const skeletons = (n) => Array.from({ length: n }, () => '<div class="skeleton s
 
 // ------------------------------------------------------------------ главная
 async function viewHome() {
-  document.title = 'Ценомер — сравнение цен в Magnum и Arbuz';
+  document.title = 'Ценомер — сравнение цен в Magnum, Arbuz и A-Store';
   app.innerHTML = `<div class="page"><div class="container"><div class="hero"><div class="skeleton" style="height:320px"></div></div></div></div>`;
   const meta = await getMeta(true);
   const last = latestUpdate(meta);
@@ -238,7 +238,10 @@ async function viewHome() {
   const storeDesc = {
     magnum: 'Акционные предложения с сайта magnum.kz',
     arbuz: 'Полный онлайн-каталог arbuz.kz',
+    astore: 'Каталог акций a-store.kz, распознанный с картинок',
   };
+  const storeNames = meta.stores.map((s) => s.name);
+  const storeList = storeNames.length > 1 ? `${storeNames.slice(0, -1).join(', ')} и ${storeNames[storeNames.length - 1]}` : storeNames.join('');
   app.innerHTML = `
     <div class="page">
       <div class="container">
@@ -246,7 +249,7 @@ async function viewHome() {
           <span class="hero__eyebrow"><i class="live-dot ${busy ? 'is-busy' : last ? '' : 'is-stale'}"></i>
             ${busy ? 'Сейчас идёт обновление цен' : last ? `Цены обновлены ${esc(relTime(last))}` : 'Данные ещё не собраны'} · ${esc(meta.city.name)}</span>
           <h1 class="hero__title">Узнайте, где <em>дешевле</em>, прежде чем идти за покупками</h1>
-          <p class="hero__lead">Сравниваем цены Magnum и Arbuz, следим за скидками и показываем, как менялась цена каждого товара.</p>
+          <p class="hero__lead">Сравниваем цены ${esc(storeList)}, следим за скидками и показываем, как менялась цена каждого товара.</p>
           <div class="hero__search" id="hero-search"></div>
           <div class="hero__cats">${topCats.map((c) => `<a class="chip" href="/catalog?category=${c.slug}" data-link>${esc(c.name)} <small class="num">${num(c.count)}</small></a>`).join('')}</div>
         </section>
@@ -524,7 +527,7 @@ async function viewProduct(id) {
     const others = meta.stores.filter((s) => s.code !== o.store && !gone.some((g) => g.store === s.code));
     let sub = '';
     if (gone.length) sub = `В ${gone[0].store_name} последняя известная цена — ${money(gone[0].price)} (до ${dateShort(gone[0].disappeared_at || gone[0].last_checked_at)}); сейчас товара нет в публикуемом ассортименте.`;
-    else if (others.length) sub = `Такой же товар в ${others.map((s) => s.name).join(', ')} не найден.${others.some((s) => s.code === 'magnum') ? ' Magnum публикует только акционные товары.' : ''}`;
+    else if (others.length) sub = `Такой же товар в ${others.map((s) => s.name).join(', ')} не найден.${others.some((s) => s.code === 'magnum') ? ' Magnum публикует только акционные товары.' : ''}${others.some((s) => s.code === 'astore') ? ' A-Store публикует только каталог акций.' : ''}`;
     verdict = { cls: 'verdict--neutral', title: `Сейчас продаётся в ${o.store_name} за ${money(o.price)}`, sub };
   } else {
     verdict = { cls: 'verdict--neutral', title: 'Сейчас нет в продаже', sub: 'Товар пропал из каталогов магазинов. Ниже — последние известные цены и история.' };

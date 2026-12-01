@@ -39,11 +39,14 @@ def _float(name: str, default: float) -> float:
         return default
 
 
-# Города, которые поддерживают оба магазина. Идентификатор города Magnum
+# Города, которые поддерживают магазины. Идентификатор города Magnum
 # дополнительно уточняется через их API по slug, здесь — запасное значение.
+# astore_city — id города в каталоге акций A-Store (None — каталога для города нет).
 CITIES: dict[str, dict] = {
-    "almaty": {"name": "Алматы", "magnum_slug": "almaty", "magnum_city_id": 2, "arbuz_slug": "almaty"},
-    "astana": {"name": "Астана", "magnum_slug": "astana", "magnum_city_id": 3, "arbuz_slug": "astana"},
+    "almaty": {"name": "Алматы", "magnum_slug": "almaty", "magnum_city_id": 2, "arbuz_slug": "almaty",
+               "astore_city": "almaty"},
+    "astana": {"name": "Астана", "magnum_slug": "astana", "magnum_city_id": 3, "arbuz_slug": "astana",
+               "astore_city": None},
 }
 
 
@@ -73,6 +76,8 @@ class Settings:
 
     magnum_interval_min: int = field(default_factory=lambda: _int("MAGNUM_INTERVAL_MIN", 30))
     arbuz_interval_min: int = field(default_factory=lambda: _int("ARBUZ_INTERVAL_MIN", 120))
+    # Каталог акций A-Store меняется раз в две недели — чаще двух раз в сутки собирать незачем
+    astore_interval_min: int = field(default_factory=lambda: _int("ASTORE_INTERVAL_MIN", 720))
     magnum_request_delay: float = field(default_factory=lambda: _float("MAGNUM_REQUEST_DELAY", 1.0))
     arbuz_request_delay: float = field(default_factory=lambda: _float("ARBUZ_REQUEST_DELAY", 2.0))
     arbuz_max_pages_per_category: int = field(default_factory=lambda: _int("ARBUZ_MAX_PAGES_PER_CATEGORY", 150))
@@ -114,5 +119,5 @@ class Settings:
 settings = Settings()
 
 # Минимальные интервалы, чтобы не перегружать магазины даже при ошибке в настройках.
-MIN_INTERVAL_MIN = {"magnum": 10, "arbuz": 30}
+MIN_INTERVAL_MIN = {"magnum": 10, "arbuz": 30, "astore": 60}
 DEFAULT_MIN_INTERVAL = 15

@@ -11,7 +11,7 @@ from ..normalize import format_size, prettify_upper_name, search_blob
 from ..timeutil import utcnow
 
 # Чьё название и фото показывать в карточке, если товар есть в нескольких магазинах (меньше — приоритетнее)
-NAME_PRIORITY = {"arbuz": 10, "magnum": 20}
+NAME_PRIORITY = {"arbuz": 10, "magnum": 20, "astore": 30}  # названия A-Store распознаны с картинок
 
 
 def _primary(offers: list[StoreProduct], codes: dict[int, str]) -> StoreProduct:

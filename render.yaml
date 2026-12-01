@@ -32,3 +32,5 @@ services:
         value: "60"
       - key: ARBUZ_INTERVAL_MIN
         value: "180"
+      - key: ASTORE_INTERVAL_MIN
+        value: "720"

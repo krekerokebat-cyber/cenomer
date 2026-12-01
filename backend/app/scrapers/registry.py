@@ -7,17 +7,20 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..models import Store
 from .arbuz import ArbuzScraper
+from .astore import AStoreScraper
 from .base import BaseScraper
 from .magnum import MagnumScraper
 
 SCRAPERS: dict[str, type[BaseScraper]] = {
     MagnumScraper.code: MagnumScraper,
     ArbuzScraper.code: ArbuzScraper,
+    AStoreScraper.code: AStoreScraper,
 }
 
 _ENV_INTERVALS = {
     "magnum": settings.magnum_interval_min,
     "arbuz": settings.arbuz_interval_min,
+    "astore": settings.astore_interval_min,
 }
 
 
