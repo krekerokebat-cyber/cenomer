@@ -415,6 +415,19 @@ main { flex: 1; }
 .stepper span { min-width: 44px; text-align: center; font-weight: 600; }
 .stepper .btn { width: 32px; padding: 0; }
 
+/* акции «в ассортименте»: пометка у предложения и список вариантов другого магазина */
+.offer-line__tag { color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
+.offer__info span.wrap { white-space: normal; }
+.offer__link { grid-column: 1 / -1; display: flex; gap: 6px 14px; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+  padding: 10px 12px; border-radius: 10px; font-size: 13px; background: var(--surface-2); color: var(--text-2); }
+.offer__link a { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.variant-list { grid-column: 1 / -1; list-style: none; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.variant-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13.5px; }
+.variant-list a { color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.variant-list a:hover { color: var(--text); text-decoration: underline; }
+.variant-list .num { white-space: nowrap; color: var(--text); font-weight: 600; }
+.variant-list s { color: var(--text-3); font-weight: 400; font-size: 12px; }
+
 /* проверка скидки в предложении */
 .dcheck { grid-column: 1 / -1; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; font-size: 13px; background: var(--surface-2); color: var(--text-2); }
 .dcheck b { display: block; color: var(--text); font-weight: 600; margin-bottom: 1px; }

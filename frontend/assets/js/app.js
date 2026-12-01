@@ -221,6 +221,16 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
 }
 
 // ------------------------------------------------------------------ карточка товара в сетке
+// Пометка у предложения, связанного через акцию «в ассортименте» (см. backend/app/services/assortment.py)
+function linkTag(o) {
+  if (!o.link) return '';
+  if (o.link.kind === 'variants') {
+    const n = o.link.count;
+    return `<small class="offer-line__tag" title="Конкретные варианты того же бренда и фасовки">${n} ${plural(n, 'вариант', 'варианта', 'вариантов')}</small>`;
+  }
+  return '<small class="offer-line__tag" title="Цена акции на тот же бренд и фасовку — какие вкусы или виды в неё входят, магазин не указывает">в ассортименте</small>';
+}
+
 function cardHTML(p, extra = {}) {
   const offers = (p.offers || []).filter((o) => o.price != null);
   const best = offers.find((o) => o.store === p.best_store) || offers[0];
@@ -242,8 +252,8 @@ function cardHTML(p, extra = {}) {
   if (offers.length >= 2) {
     prices = offers.map((o) => `
       <div class="offer-line ${o.store === p.best_store ? 'is-best' : 'is-worse'}">
-        <span class="offer-line__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}</span>
-        <span class="offer-line__price num">${o.old_price ? `<s>${money(o.old_price)}</s>` : ''}${money(o.price)}</span>
+        <span class="offer-line__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}${linkTag(o)}</span>
+        <span class="offer-line__price num">${o.old_price ? `<s>${money(o.old_price)}</s>` : ''}${o.link && o.link.kind === 'variants' && o.link.count > 1 ? 'от ' : ''}${money(o.price)}</span>
       </div>`).join('');
     prices += p.savings_abs > 0
       ? `<div class="pcard__save"><span>Выгоднее в ${esc(storeName(p.best_store))}</span><b class="num">−${money(p.savings_abs)} · ${pct(p.savings_pct)}</b></div>`
@@ -570,15 +580,21 @@ async function viewProduct(id) {
   const active = p.offers.filter((o) => o.price != null);
   const avail = active.filter((o) => o.is_available !== false);
   const all = p.offers_all;
+  const own = all.filter((o) => !o.link);
   const best = active.find((o) => o.store === p.best_store);
   const worst = avail.length >= 2 ? avail[avail.length - 1] : null;
+  const viaLink = avail.find((o) => o.link);
+  const linkNote = !viaLink ? ''
+    : viaLink.link.kind === 'variants'
+      ? ` Это акция «в ассортименте»: какие вкусы или виды в неё входят, магазин не указывает. Для сравнения взят самый дешёвый из вариантов того же бренда и фасовки в ${viaLink.store_name}.`
+      : ` В ${viaLink.store_name} это цена акции «в ассортименте» на тот же бренд и фасовку. Входит ли в неё именно этот вкус или вид, магазин не указывает — уточняйте в магазине.`;
 
   // Вердикт
   let verdict;
   if (avail.length >= 2 && p.savings_abs > 0) {
-    verdict = { cls: '', title: `Дешевле в ${storeName(p.best_store)} на ${money(p.savings_abs)}`, sub: `Экономия ${pct(p.savings_pct)} по сравнению с ${worst.store_name} (${money(worst.price)})` };
+    verdict = { cls: '', title: `Дешевле в ${storeName(p.best_store)} на ${money(p.savings_abs)}`, sub: `Экономия ${pct(p.savings_pct)} по сравнению с ${worst.store_name} (${worst.link && worst.link.kind === 'variants' && worst.link.count > 1 ? 'от ' : ''}${money(worst.price)}).${linkNote}` };
   } else if (avail.length >= 2) {
-    verdict = { cls: '', title: 'Цена одинаковая в обоих магазинах', sub: `${money(p.best_price)} в ${avail.map((o) => o.store_name).join(' и ')}` };
+    verdict = { cls: '', title: 'Цена одинаковая в обоих магазинах', sub: `${money(p.best_price)} в ${avail.map((o) => o.store_name).join(' и ')}.${linkNote}` };
   } else if (active.length >= 1) {
     const o = best || active[0];
     const gone = all.filter((x) => !x.is_active && x.store !== o.store);
@@ -595,9 +611,9 @@ async function viewProduct(id) {
   if (p.brand) facts.push(['Бренд', p.brand]);
   if (p.size_text) facts.push(['Фасовка', p.size_text]);
   if (p.category) facts.push(['Категория', p.category.name]);
-  const country = all.map((o) => o.country).find(Boolean);
+  const country = own.map((o) => o.country).find(Boolean);
   if (country) facts.push(['Страна', country]);
-  const manuf = all.map((o) => o.manufacturer).find(Boolean);
+  const manuf = own.map((o) => o.manufacturer).find(Boolean);
   if (manuf) facts.push(['Производитель', manuf]);
   if (p.barcode) facts.push(['Штрихкод', p.barcode]);
 
@@ -613,17 +629,24 @@ async function viewProduct(id) {
       info.push(`Нет в каталоге с ${dateShort(o.disappeared_at || o.last_checked_at)}`);
       info.push(`Последняя проверка ${dateTime(o.last_checked_at)}`);
     }
-    const ci = o.is_active ? discountCheckInfo(o.discount_check, o.store) : null;
+    const ci = o.is_active && !(o.link && o.link.kind === 'variants') ? discountCheckInfo(o.discount_check, o.store) : null;
     const checkHTML = ci ? `
         <div class="dcheck dcheck--${ci.cls}">
           <span class="dcheck__icon">${ci.icon}</span>
           <div><b>${esc(ci.title)}</b><span>${esc(ci.text)}</span></div>
         </div>` : '';
+    const lk = o.link;
+    if (lk && lk.kind === 'variants') return variantsHTML(o, isBest);
+    const linkHTML = lk ? `
+        <div class="offer__link">
+          <span>Цена акции «в ассортименте» на тот же бренд и фасовку. Какие вкусы или виды в неё входят, магазин не указывает.</span>
+          ${lk.product_id && lk.product_id !== p.id ? `<a href="/product/${lk.product_id}" data-link>Все варианты этой акции →</a>` : ''}
+        </div>` : '';
     return `
       <div class="offer ${isBest ? 'is-best' : ''} ${o.is_active ? '' : 'is-inactive'}">
         <div>
           <div class="offer__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}
-            ${isBest ? '<span class="badge badge--accent">Дешевле</span>' : ''}${o.is_active ? '' : '<span class="badge badge--muted">последняя известная цена</span>'}</div>
+            ${isBest ? '<span class="badge badge--accent">Дешевле</span>' : ''}${lk ? '<span class="badge badge--muted">в ассортименте</span>' : ''}${o.is_active ? '' : '<span class="badge badge--muted">последняя известная цена</span>'}</div>
           <div class="offer__info">${info.map((x) => `<span>${esc(x)}</span>`).join('')}</div>
         </div>
         <div class="offer__price">
@@ -631,6 +654,7 @@ async function viewProduct(id) {
           ${o.old_price ? `<s class="num">${money(o.old_price)}</s> <span class="badge badge--soft">−${pct(o.discount_pct)}</span>` : ''}
           ${o.unit_price ? `<span class="unit num">${unitPrice(o.unit_price, o.unit_label)}</span>` : ''}
         </div>
+        ${linkHTML}
         ${checkHTML}
         <div class="offer__actions">
           <span class="faint" style="font-size:12.5px">${esc(o.name)}${o.match_method ? ' · ' + esc(MATCH_TEXT[o.match_method] || '') : ''}</span>
@@ -638,6 +662,24 @@ async function viewProduct(id) {
         </div>
       </div>`;
   };
+
+  // Варианты другого магазина для акции «в ассортименте»: каждый — отдельная карточка со своей ценой
+  function variantsHTML(o, isBest) {
+    const items = o.link.items || [];
+    return `
+      <div class="offer offer--variants ${isBest ? 'is-best' : ''}">
+        <div>
+          <div class="offer__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}
+            ${isBest ? '<span class="badge badge--accent">Дешевле</span>' : ''}<span class="badge badge--muted">${items.length} ${plural(items.length, 'вариант', 'варианта', 'вариантов')}</span></div>
+          <div class="offer__info"><span class="wrap">Те же бренд и фасовка, вкус или вид указан</span><span>Проверено ${esc(dateTime(o.last_checked_at))}</span></div>
+        </div>
+        <div class="offer__price"><b class="num">${items.length > 1 ? 'от ' : ''}${money(o.price)}</b></div>
+        <ul class="variant-list">
+          ${items.map((v) => `<li><a href="/product/${v.product_id}" data-link>${esc(v.name)}</a>
+            <span class="num">${v.old_price ? `<s>${money(v.old_price)}</s> ` : ''}${money(v.price)}${v.is_available === false ? ' · нет в наличии' : ''}</span></li>`).join('')}
+        </ul>
+      </div>`;
+  }
 
   const hs = p.history_stats || {};
   app.innerHTML = `

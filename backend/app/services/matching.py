@@ -37,6 +37,7 @@ from ..normalize import (
     standalone_numbers,
 )
 from ..timeutil import utcnow
+from . import assortment
 from . import products as product_service
 
 AUTO_THRESHOLD = 0.75
@@ -334,6 +335,9 @@ def run_matching(session: Session) -> MatchStats:
         for p, members in new_products:
             used.add(p.id)
             _assign(members, p.id, by_id, items, link_info, touched, orphan_check, stats)
+
+    # Акции «в ассортименте» ↔ конкретные варианты других магазинов (после того, как карточки определены)
+    touched |= assortment.sync_links(session, items, _brands)
 
     # Карточки, оставшиеся без предложений, — помечаем объединёнными (для переадресации старых ссылок)
     if orphan_check:

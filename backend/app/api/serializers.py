@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Category, Product, Store, StoreProduct
+from ..services.assortment import VARIANTS, Extra
 from ..timeutil import iso
 
 
@@ -72,10 +73,27 @@ def offer_json(o: StoreProduct, ctx: Ctx, full: bool = False) -> dict:
     return d
 
 
-def product_card(p: Product, offers: list[StoreProduct], ctx: Ctx) -> dict:
+def linked_json(e: Extra, ctx: Ctx, full: bool = False) -> dict:
+    """Предложение другого магазина по связи «в ассортименте» (поле link объясняет, что это)."""
+    d = offer_json(e.offer, ctx, full)
+    if e.kind == VARIANTS:
+        link = {"kind": "variants", "count": len(e.members)}
+        if full:
+            link["items"] = [{"product_id": o.product_id, "name": o.name, "price": r(o.price),
+                              "old_price": r(o.old_price), "is_available": o.is_available}
+                             for o in e.members]
+    else:
+        link = {"kind": "assortment", "product_id": e.offer.product_id}
+    d["link"] = link
+    return d
+
+
+def product_card(p: Product, offers: list[StoreProduct], ctx: Ctx, extras: list[Extra] | None = None) -> dict:
     cat = ctx.categories.get(p.category_id) if p.category_id else None
-    active = [o for o in offers if o.is_active]
-    active.sort(key=lambda o: (o.price is None, o.price or 0))
+    active = [offer_json(o, ctx) for o in offers if o.is_active]
+    if active:  # связи «в ассортименте» показываются, только если товар сейчас продаётся сам
+        active += [linked_json(e, ctx) for e in extras or ()]
+    active.sort(key=lambda o: (o["price"] is None, o["price"] or 0))
     return {
         "id": p.id,
         "name": p.name,
@@ -92,9 +110,10 @@ def product_card(p: Product, offers: list[StoreProduct], ctx: Ctx) -> dict:
         "unit_price": r(p.best_unit_price),
         "unit_label": p.unit_label,
         "has_comparison": p.has_comparison,
+        "compare_via": p.compare_via,
         "active_offers": p.active_offers,
         "last_checked_at": iso(p.last_checked_at),
-        "offers": [offer_json(o, ctx) for o in active],
+        "offers": active,
     }
 
 

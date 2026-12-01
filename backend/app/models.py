@@ -85,6 +85,10 @@ class Product(Base):
     best_unit_price: Mapped[float | None] = mapped_column(Float)
     unit_label: Mapped[str | None] = mapped_column(String(16))
     has_comparison: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # Как получено сравнение: None — один и тот же товар в разных магазинах;
+    # "assortment" — акция «в ассортименте» сравнивается с конкретными вариантами в других магазинах;
+    # "variant" — конкретный вариант сравнивается с акцией «в ассортименте» другого магазина
+    compare_via: Mapped[str | None] = mapped_column(String(16))
     store_mask: Mapped[str] = mapped_column(String(200), default="")  # ",magnum,arbuz," — для фильтра
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     is_markdown: Mapped[bool] = mapped_column(Boolean, default=False)  # только уценённые предложения
@@ -241,6 +245,19 @@ class MatchBlock(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     a_id: Mapped[int] = mapped_column(ForeignKey("store_products.id", ondelete="CASCADE"))
     b_id: Mapped[int] = mapped_column(ForeignKey("store_products.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AssortmentLink(Base):
+    """Акция «в ассортименте» (магазин не указывает вкус или вид) ↔ конкретный товар того же бренда
+    и фасовки в другом магазине. Строится заново при каждом сопоставлении."""
+
+    __tablename__ = "assortment_links"
+    __table_args__ = (UniqueConstraint("offer_id", "product_id", name="uq_assortment_link"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    offer_id: Mapped[int] = mapped_column(ForeignKey("store_products.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

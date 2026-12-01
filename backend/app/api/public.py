@@ -13,10 +13,11 @@ from ..db import get_session
 from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoreProduct
 from ..normalize import query_variants
 from ..services import analytics as analytics_service
+from ..services import assortment
 from ..services import basket as basket_service
 from ..services import discounts
 from ..timeutil import iso, utcnow
-from .serializers import Ctx, load_offers, offer_json, product_card, r
+from .serializers import Ctx, linked_json, load_offers, offer_json, product_card, r
 
 router = APIRouter(prefix="/api")
 
@@ -33,7 +34,26 @@ def _attach_checks(session: Session, cards: list[dict], offers: list[StoreProduc
                 if res:
                     o["discount_check"] = res
 
-SORTS = {"relevance", "price_asc", "price_desc", "discount", "savings", "unit_price", "name", "updated"}
+
+def _cards(session: Session, rows: list[Product], ctx: Ctx) -> list[dict]:
+    """Карточки для списка: свои предложения, связи «в ассортименте» и проверка скидок."""
+    ids = [p.id for p in rows]
+    offers = load_offers(session, ids)
+    extras = assortment.load_extras(session, ids)
+    cards = [product_card(p, offers.get(p.id, []), ctx, extras.get(p.id)) for p in rows]
+    _attach_checks(session, cards, [o for lst in offers.values() for o in lst]
+                   + [e.offer for lst in extras.values() for e in lst])
+    return cards
+
+
+def _comparable():
+    """Есть сравнение цен. Карточки вариантов, сравнимые только с акцией «в ассортименте»,
+    в разделы сравнения не попадают: их там представляет одна карточка самой акции."""
+    return and_(Product.has_comparison.is_(True),
+                or_(Product.compare_via.is_(None), Product.compare_via != "variant"))
+
+
+SORTS ={"relevance", "price_asc", "price_desc", "discount", "savings", "unit_price", "name", "updated"}
 
 
 def _visible():
@@ -80,8 +100,7 @@ def meta(session: Session = Depends(get_session)):
             for c in session.scalars(select(Category).order_by(Category.sort_order))]
     totals = {
         "products": session.scalar(select(func.count()).select_from(Product).where(_visible())),
-        "comparable": session.scalar(select(func.count()).select_from(Product).where(
-            _visible(), Product.has_comparison.is_(True))),
+        "comparable": session.scalar(select(func.count()).select_from(Product).where(_visible(), _comparable())),
         "offers": session.scalar(select(func.count()).select_from(StoreProduct).where(StoreProduct.is_active.is_(True))),
         "price_points": session.scalar(select(func.count()).select_from(PriceHistory)),
     }
@@ -117,7 +136,7 @@ def _filtered(q: str | None, store: str | None, category: str | None, min_price:
     if min_discount:
         stmt = stmt.where(Product.max_discount_pct >= min_discount)
     if compare:
-        stmt = stmt.where(Product.has_comparison.is_(True))
+        stmt = stmt.where(_comparable())
     return stmt
 
 
@@ -165,10 +184,7 @@ def list_products(
     stmt = _filtered(q, store, category, min_price, max_price, min_discount, compare, session)
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = list(session.scalars(_order(stmt, sort, q).offset((page - 1) * page_size).limit(page_size)))
-    ctx = Ctx(session)
-    offers = load_offers(session, [p.id for p in rows])
-    items = [product_card(p, offers.get(p.id, []), ctx) for p in rows]
-    _attach_checks(session, items, [o for lst in offers.values() for o in lst])
+    items = _cards(session, rows, Ctx(session))
     return {
         "items": items,
         "total": total,
@@ -207,10 +223,11 @@ def product_detail(product_id: int, session: Session = Depends(get_session)):
             return {"merged_into": target.id}
     ctx = Ctx(session)
     offers = list(session.scalars(select(StoreProduct).where(StoreProduct.product_id == p.id)))
-    card = product_card(p, offers, ctx)
-    card["offers_all"] = [offer_json(o, ctx, full=True) for o in
-                          sorted(offers, key=lambda o: (not o.is_active, o.price or 0))]
-    _attach_checks(session, [card], offers)
+    extras = assortment.load_extras(session, [p.id]).get(p.id, []) if p.is_active else []
+    card = product_card(p, offers, ctx, extras)
+    all_offers = [offer_json(o, ctx, full=True) for o in offers] + [linked_json(e, ctx, full=True) for e in extras]
+    card["offers_all"] = sorted(all_offers, key=lambda o: (not o["is_active"], o["price"] or 0))
+    _attach_checks(session, [card], offers + [e.offer for e in extras])
     card["is_active"] = p.is_active
     card["barcode"] = p.barcode
     card["last_price_change_at"] = iso(p.last_price_change_at)
@@ -291,7 +308,7 @@ def deals(kind: str = Query("cheaper_elsewhere"), limit: int = Query(12, ge=1, l
             base = base.where(Product.category_id == cat.id)
     extra: dict[int, dict] = {}
     if kind == "cheaper_elsewhere":
-        rows = list(session.scalars(base.where(Product.has_comparison.is_(True), Product.savings_pct >= 1)
+        rows = list(session.scalars(base.where(_comparable(), Product.savings_pct >= 1)
                                     .order_by(Product.savings_pct.desc(), Product.id).limit(limit)))
     elif kind == "discounts":
         rows = list(session.scalars(base.where(Product.max_discount_pct.is_not(None),
@@ -301,13 +318,9 @@ def deals(kind: str = Query("cheaper_elsewhere"), limit: int = Query(12, ge=1, l
         rows, extra = _price_drops(session, base, limit)
     else:
         raise HTTPException(400, "Неизвестный тип подборки")
-    offers = load_offers(session, [p.id for p in rows])
-    items = []
-    for p in rows:
-        card = product_card(p, offers.get(p.id, []), ctx)
+    items = _cards(session, rows, ctx)
+    for p, card in zip(rows, items):
         card.update(extra.get(p.id, {}))
-        items.append(card)
-    _attach_checks(session, items, [o for lst in offers.values() for o in lst])
     return {"kind": kind, "items": items}
 
 
@@ -322,10 +335,7 @@ def analytics(days: int = Query(30), session: Session = Depends(get_session)):
     cards = []
     if ids:
         prods = {p.id: p for p in session.scalars(select(Product).where(Product.id.in_(ids), _visible()))}
-        ctx = Ctx(session)
-        offers = load_offers(session, list(prods))
-        cards = [product_card(prods[i], offers.get(i, []), ctx) for i in ids if i in prods]
-        _attach_checks(session, cards, [o for lst in offers.values() for o in lst])
+        cards = _cards(session, [prods[i] for i in ids if i in prods], Ctx(session))
     data["real_discounts"] = cards
     return data
 

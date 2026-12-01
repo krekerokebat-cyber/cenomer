@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Product, Store, StoreProduct
 from ..timeutil import iso
+from . import assortment
 
 MAX_ITEMS = 100
 MAX_QTY = 99
@@ -62,6 +63,8 @@ def compute(session: Session, items: list[tuple[int, int]]) -> dict:
     if real_ids:
         for sp in session.scalars(select(StoreProduct).where(StoreProduct.product_id.in_(real_ids))):
             offers.setdefault(sp.product_id, []).append(sp)
+    # Связи «в ассортименте» (как в карточках): учитываются, только если товар продаётся сам
+    extras = assortment.load_extras(session, real_ids)
 
     totals = {s.id: {"total": 0.0, "available": 0, "missing": []} for s in stores}
     optimal = {"total": 0.0, "available": 0, "missing": [], "split": {}}
@@ -75,7 +78,15 @@ def compute(session: Session, items: list[tuple[int, int]]) -> dict:
             for t in totals.values():
                 t["missing"].append(req_id)
             continue
-        avail = sorted((o for o in offers.get(p.id, []) if _available(o)), key=lambda o: (o.price, o.id))
+        avail = [o for o in offers.get(p.id, []) if _available(o)]
+        links: dict[int, dict] = {}
+        if avail:
+            for e in extras.get(p.id, ()):
+                if _available(e.offer):
+                    avail.append(e.offer)
+                    links[e.offer.id] = ({"kind": "variants", "count": len(e.members)} if e.kind == assortment.VARIANTS
+                                         else {"kind": "assortment", "product_id": e.offer.product_id})
+        avail.sort(key=lambda o: (o.price, o.id))
         best = avail[0] if avail else None
         per_store = {}
         for o in avail:
@@ -104,10 +115,11 @@ def compute(session: Session, items: list[tuple[int, int]]) -> dict:
             "best_store": by_id[best.store_id].code if best else None,
             "best_price": _r(best.price) if best else None,
             "line_total": _r(best.price * qty) if best else None,
+            "best_link": links.get(best.id) if best else None,
             "offers": [{
                 "store": by_id[o.store_id].code, "price": _r(o.price), "old_price": _r(o.old_price),
                 "discount_pct": _r(o.discount_pct, 1), "promo_ends": iso(o.promo_ends),
-                "is_available": o.is_available, "url": o.url,
+                "is_available": o.is_available, "url": o.url, "link": links.get(o.id),
             } for o in sorted(per_store.values(), key=lambda o: (o.price, o.store_id))],
         })
 

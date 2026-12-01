@@ -87,7 +87,12 @@ export async function viewBasket(ctx) {
           <div class="bitem__qty"></div><div class="bitem__price"></div>
           <button class="btn btn--ghost btn--sm" data-rm="${it.requested_id}" aria-label="Убрать">${icons.close}</button></div>`;
       }
-      const offers = it.offers.map((o) => `<span class="bitem__offer ${o.store === it.best_store ? 'is-best' : ''}"><i class="store-dot" style="background:${esc(color(o.store))}"></i>${esc(storeName(o.store))} <b class="num">${money(o.price)}</b>${o.old_price ? ` <s class="num">${money(o.old_price)}</s>` : ''}${o.promo_ends ? ` <small>до ${esc(dateShort(o.promo_ends))}</small>` : ''}</span>`).join('');
+      // связь «в ассортименте»: акция без указания вкуса или самый дешёвый из вариантов другого магазина
+      const tag = (o) => (!o.link ? ''
+        : o.link.kind === 'variants'
+          ? ` <small title="Самый дешёвый из вариантов того же бренда и фасовки">${o.link.count > 1 ? `из ${o.link.count} ${plural(o.link.count, 'варианта', 'вариантов', 'вариантов')}` : 'похожий вариант'}</small>`
+          : ' <small title="Акция на несколько вкусов или видов — какие именно, магазин не указывает">в ассортименте</small>');
+      const offers = it.offers.map((o) => `<span class="bitem__offer ${o.store === it.best_store ? 'is-best' : ''}"><i class="store-dot" style="background:${esc(color(o.store))}"></i>${esc(storeName(o.store))} <b class="num">${money(o.price)}</b>${o.old_price ? ` <s class="num">${money(o.old_price)}</s>` : ''}${o.promo_ends ? ` <small>до ${esc(dateShort(o.promo_ends))}</small>` : ''}${tag(o)}</span>`).join('');
       return `
         <div class="bitem ${it.best_store ? '' : 'is-missing'}">
           <a class="bitem__img" href="/product/${it.product_id}" data-link>${it.image_url ? `<img src="${esc(it.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="noimg">Нет фото</span>'}</a>
