@@ -1,11 +1,45 @@
-// Ценомер — клиентское приложение (главная, каталог, карточка товара).
-import { api, esc, money, pct, unitPrice, dateTime, dateShort, dateYear, relTime, plural, debounce, icons, num } from './lib.js';
+// Ценомер — клиентское приложение (главная, каталог, карточка товара, аналитика, корзина).
+import {
+  api, esc, money, pct, unitPrice, dateTime, dateShort, dateYear, relTime, plural, debounce, icons, num,
+  basketQty, setBasketQty, basketCount, discountCheckInfo,
+} from './lib.js';
 import { renderPriceChart, historyTable } from './chart.js';
+import { viewAnalytics } from './analytics.js';
+import { viewBasket } from './basket.js';
 
 const app = document.getElementById('app');
 const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null };
 
 document.getElementById('logo-mark').innerHTML = icons.logo;
+
+// ------------------------------------------------------------------ корзина: счётчик и кнопки «в корзину»
+function renderBasketCount() {
+  const el = document.getElementById('basket-count');
+  const n = basketCount();
+  el.hidden = !n;
+  el.textContent = n ? String(n) : '';
+}
+
+function syncAddButtons(root = document) {
+  root.querySelectorAll('[data-add]').forEach((b) => {
+    const inBasket = basketQty(Number(b.dataset.add)) > 0;
+    b.classList.toggle('is-in', inBasket);
+    b.innerHTML = inBasket ? icons.check : icons.plus;
+    b.setAttribute('aria-pressed', inBasket ? 'true' : 'false');
+    b.setAttribute('aria-label', inBasket ? 'Уже в корзине — убрать' : 'Добавить в корзину');
+    b.title = inBasket ? 'В корзине. Нажмите, чтобы убрать' : 'Добавить в корзину';
+  });
+}
+
+window.addEventListener('basket-change', () => { renderBasketCount(); syncAddButtons(); });
+window.addEventListener('storage', (e) => { if (e.key && e.key.startsWith('cenomer.basket')) { renderBasketCount(); syncAddButtons(); } });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-add]');
+  if (!b) return;
+  e.preventDefault();
+  const id = Number(b.dataset.add);
+  setBasketQty(id, basketQty(id) > 0 ? 0 : 1);
+});
 
 // ------------------------------------------------------------------ данные
 async function getMeta(force = false) {
@@ -70,6 +104,8 @@ function setNav() {
   const qs = new URLSearchParams(location.search);
   let key = null;
   if (p === '/catalog') key = qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
+  else if (p === '/analytics') key = 'analytics';
+  else if (p === '/basket') key = 'basket';
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('is-active', a.dataset.nav === key));
 }
 
@@ -87,6 +123,8 @@ async function route() {
   try {
     if (path === '/') return await viewHome();
     if (path === '/catalog') return await viewCatalog();
+    if (path === '/analytics') return await viewAnalytics(viewCtx);
+    if (path === '/basket') return await viewBasket(viewCtx);
     const m = path.match(/^\/product\/(\d+)\/?$/);
     if (m) return await viewProduct(Number(m[1]));
     return viewNotFound();
@@ -188,6 +226,10 @@ function cardHTML(p, extra = {}) {
   const best = offers.find((o) => o.store === p.best_store) || offers[0];
   const badges = [];
   if (p.max_discount_pct) badges.push(`<span class="badge badge--accent">−${pct(p.max_discount_pct)}</span>`);
+  // итог проверки скидки — по предложению с самой большой скидкой (если её удалось проверить)
+  const checked = offers.filter((o) => o.discount_check).sort((a, b) => (b.discount_pct || 0) - (a.discount_pct || 0))[0];
+  const ci = checked ? discountCheckInfo(checked.discount_check, checked.store) : null;
+  if (ci && ci.badge) badges.push(`<span class="badge badge--${ci.cls} badge--icon" title="${esc(ci.title + '. ' + ci.text)}">${ci.icon}${esc(ci.badge)}</span>`);
   if (extra.drop_pct) badges.push(`<span class="badge badge--muted">↓ цена ${pct(extra.drop_pct)}</span>`);
   const img = p.image_url
     ? `<img src="${esc(p.image_url)}" alt="${esc(p.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
@@ -214,16 +256,32 @@ function cardHTML(p, extra = {}) {
       ${best.is_available === false ? '<span>нет в наличии</span>' : ''}</div>`;
     if (extra.previous_price) prices += `<div class="pcard__save"><span>Было ${money(extra.previous_price)}</span><b class="num">${esc(dateShort(extra.dropped_at))}</b></div>`;
   }
+  const inBasket = basketQty(p.id) > 0;
   return `
-    <a class="pcard" href="/product/${p.id}" data-link>
-      <div class="pcard__media">${img}<div class="pcard__badges">${badges.join('')}</div></div>
-      <div class="pcard__body">
-        <div class="pcard__name">${esc(p.name)}</div>
-        ${metaBits.length ? `<div class="pcard__meta">${metaBits.join('<span>·</span>')}</div>` : ''}
-        <div class="pcard__prices">${prices}</div>
-      </div>
-    </a>`;
+    <div class="pcard-wrap">
+      <a class="pcard" href="/product/${p.id}" data-link>
+        <div class="pcard__media">${img}<div class="pcard__badges">${badges.join('')}</div></div>
+        <div class="pcard__body">
+          <div class="pcard__name">${esc(p.name)}</div>
+          ${metaBits.length ? `<div class="pcard__meta">${metaBits.join('<span>·</span>')}</div>` : ''}
+          <div class="pcard__prices">${prices}</div>
+        </div>
+      </a>
+      <button class="pcard__add ${inBasket ? 'is-in' : ''}" type="button" data-add="${p.id}" aria-pressed="${inBasket}"
+        aria-label="${inBasket ? 'Уже в корзине — убрать' : 'Добавить в корзину'}" title="${inBasket ? 'В корзине. Нажмите, чтобы убрать' : 'Добавить в корзину'}">${inBasket ? icons.check : icons.plus}</button>
+    </div>`;
 }
+
+// Контекст для разделов в отдельных модулях (аналитика, корзина)
+const viewCtx = {
+  app,
+  state,
+  getMeta: (force) => getMeta(force),
+  storeInfo: (code) => storeInfo(code),
+  storeName: (code) => storeName(code),
+  cardHTML: (p, extra) => cardHTML(p, extra),
+  navigate: (url, opts) => navigate(url, opts),
+};
 
 const skeletons = (n) => Array.from({ length: n }, () => '<div class="skeleton skel-card"></div>').join('');
 
@@ -555,6 +613,12 @@ async function viewProduct(id) {
       info.push(`Нет в каталоге с ${dateShort(o.disappeared_at || o.last_checked_at)}`);
       info.push(`Последняя проверка ${dateTime(o.last_checked_at)}`);
     }
+    const ci = o.is_active ? discountCheckInfo(o.discount_check, o.store) : null;
+    const checkHTML = ci ? `
+        <div class="dcheck dcheck--${ci.cls}">
+          <span class="dcheck__icon">${ci.icon}</span>
+          <div><b>${esc(ci.title)}</b><span>${esc(ci.text)}</span></div>
+        </div>` : '';
     return `
       <div class="offer ${isBest ? 'is-best' : ''} ${o.is_active ? '' : 'is-inactive'}">
         <div>
@@ -567,6 +631,7 @@ async function viewProduct(id) {
           ${o.old_price ? `<s class="num">${money(o.old_price)}</s> <span class="badge badge--soft">−${pct(o.discount_pct)}</span>` : ''}
           ${o.unit_price ? `<span class="unit num">${unitPrice(o.unit_price, o.unit_label)}</span>` : ''}
         </div>
+        ${checkHTML}
         <div class="offer__actions">
           <span class="faint" style="font-size:12.5px">${esc(o.name)}${o.match_method ? ' · ' + esc(MATCH_TEXT[o.match_method] || '') : ''}</span>
           ${o.url ? `<a class="btn btn--sm" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer nofollow">Открыть в ${esc(o.store_name)} ${icons.ext}</a>` : ''}
@@ -588,6 +653,7 @@ async function viewProduct(id) {
             <div class="verdict__icon">${verdict.cls ? icons.tag : icons.scale}</div>
             <div><div class="verdict__title num">${esc(verdict.title)}</div>${verdict.sub ? `<div class="verdict__sub">${esc(verdict.sub)}</div>` : ''}</div>
           </div>
+          <div class="pp__basket" id="pp-basket"></div>
           <div class="offers">${all.map(offerHTML).join('')}</div>
 
           <section class="card panel">
@@ -623,6 +689,26 @@ async function viewProduct(id) {
         </div>
       </div>
     </div></div>`;
+
+  // Корзина: кнопка «Добавить» или выбор количества
+  const basketBox = app.querySelector('#pp-basket');
+  const renderBasketControl = () => {
+    const qty = basketQty(p.id);
+    basketBox.innerHTML = qty
+      ? `<div class="stepper" role="group" aria-label="Количество в корзине">
+           <button type="button" class="btn btn--sm" data-q="-1" aria-label="Меньше">${icons.minus}</button>
+           <span class="num">${qty} шт.</span>
+           <button type="button" class="btn btn--sm" data-q="1" aria-label="Больше" ${qty >= 99 ? 'disabled' : ''}>${icons.plus}</button>
+         </div>
+         <a class="btn btn--sm" href="/basket" data-link>${icons.cart}В корзине — сравнить итог</a>`
+      : `<button type="button" class="btn btn--primary btn--sm" data-q="1">${icons.cart}Добавить в корзину</button>
+         <span class="faint">Соберите список покупок — посчитаем, где он обойдётся дешевле</span>`;
+    basketBox.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => setBasketQty(p.id, basketQty(p.id) + Number(b.dataset.q))));
+  };
+  renderBasketControl();
+  const onBasket = () => renderBasketControl();
+  window.addEventListener('basket-change', onBasket);
+  state.cleanup.push(() => window.removeEventListener('basket-change', onBasket));
 
   let days = 90;
   let current = null;
@@ -663,4 +749,5 @@ function viewNotFound() {
 // Обновление статуса в шапке раз в минуту (реальные данные с сервера)
 setInterval(() => { getMeta(true).catch(() => {}); }, 60000);
 getMeta().catch(() => {});
+renderBasketCount();
 route();

@@ -12,10 +12,26 @@ from ..config import settings
 from ..db import get_session
 from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoreProduct
 from ..normalize import query_variants
+from ..services import analytics as analytics_service
+from ..services import basket as basket_service
+from ..services import discounts
 from ..timeutil import iso, utcnow
 from .serializers import Ctx, load_offers, offer_json, product_card, r
 
 router = APIRouter(prefix="/api")
+
+
+def _attach_checks(session: Session, cards: list[dict], offers: list[StoreProduct]) -> None:
+    """Добавляет к предложениям со скидкой результат проверки скидки (discount_check)."""
+    checks = discounts.checks_for(session, offers)
+    if not checks:
+        return
+    for card in cards:
+        for key in ("offers", "offers_all"):
+            for o in card.get(key) or []:
+                res = checks.get(o["id"])
+                if res:
+                    o["discount_check"] = res
 
 SORTS = {"relevance", "price_asc", "price_desc", "discount", "savings", "unit_price", "name", "updated"}
 
@@ -151,8 +167,10 @@ def list_products(
     rows = list(session.scalars(_order(stmt, sort, q).offset((page - 1) * page_size).limit(page_size)))
     ctx = Ctx(session)
     offers = load_offers(session, [p.id for p in rows])
+    items = [product_card(p, offers.get(p.id, []), ctx) for p in rows]
+    _attach_checks(session, items, [o for lst in offers.values() for o in lst])
     return {
-        "items": [product_card(p, offers.get(p.id, []), ctx) for p in rows],
+        "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -192,6 +210,7 @@ def product_detail(product_id: int, session: Session = Depends(get_session)):
     card = product_card(p, offers, ctx)
     card["offers_all"] = [offer_json(o, ctx, full=True) for o in
                           sorted(offers, key=lambda o: (not o.is_active, o.price or 0))]
+    _attach_checks(session, [card], offers)
     card["is_active"] = p.is_active
     card["barcode"] = p.barcode
     card["last_price_change_at"] = iso(p.last_price_change_at)
@@ -288,7 +307,34 @@ def deals(kind: str = Query("cheaper_elsewhere"), limit: int = Query(12, ge=1, l
         card = product_card(p, offers.get(p.id, []), ctx)
         card.update(extra.get(p.id, {}))
         items.append(card)
+    _attach_checks(session, items, [o for lst in offers.values() for o in lst])
     return {"kind": kind, "items": items}
+
+
+@router.get("/analytics")
+def analytics(days: int = Query(30), session: Session = Depends(get_session)):
+    """Аналитика рынка за период: снижения цен, рост регулярных цен, индекс корзины, проверка скидок."""
+    if days not in analytics_service.PERIODS:
+        raise HTTPException(400, "Период может быть 7, 30 или 90 дней")
+    data = dict(analytics_service.overview(session, days))
+    # карточки проверенных скидок собираются заново: цены в них должны быть текущими
+    ids = data.get("real_discounts") or []
+    cards = []
+    if ids:
+        prods = {p.id: p for p in session.scalars(select(Product).where(Product.id.in_(ids), _visible()))}
+        ctx = Ctx(session)
+        offers = load_offers(session, list(prods))
+        cards = [product_card(prods[i], offers.get(i, []), ctx) for i in ids if i in prods]
+        _attach_checks(session, cards, [o for lst in offers.values() for o in lst])
+    data["real_discounts"] = cards
+    return data
+
+
+@router.get("/basket")
+def basket(items: str = Query("", max_length=2000), session: Session = Depends(get_session)):
+    """Стоимость корзины по магазинам. items — «id:количество» через запятую, например 12:2,15:1."""
+    parsed = basket_service.parse_items(items)
+    return basket_service.compute(session, parsed)
 
 
 def _price_drops(session: Session, base, limit: int):

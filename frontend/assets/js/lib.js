@@ -70,6 +70,78 @@ export function relTime(s) {
   return dateTime(s);
 }
 
+// ------------------------------------------------------------------ корзина (хранится в браузере)
+const BASKET_KEY = 'cenomer.basket.v1';
+const BASKET_MAX = 100;
+
+export function getBasket() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BASKET_KEY) || '[]');
+    return Array.isArray(raw)
+      ? raw.filter((x) => Number.isInteger(x.id) && x.id > 0).map((x) => ({ id: x.id, qty: Math.min(99, Math.max(1, x.qty | 0 || 1)) }))
+      : [];
+  } catch { return []; }
+}
+
+export function setBasket(items) {
+  try { localStorage.setItem(BASKET_KEY, JSON.stringify(items.slice(0, BASKET_MAX))); } catch { /* приватный режим */ }
+  window.dispatchEvent(new CustomEvent('basket-change'));
+}
+
+export function basketQty(id) {
+  const it = getBasket().find((x) => x.id === id);
+  return it ? it.qty : 0;
+}
+
+export function setBasketQty(id, qty) {
+  const items = getBasket();
+  const i = items.findIndex((x) => x.id === id);
+  if (qty <= 0) { if (i >= 0) items.splice(i, 1); }
+  else if (i >= 0) items[i].qty = Math.min(99, qty);
+  else if (items.length < BASKET_MAX) items.push({ id, qty: Math.min(99, qty) });
+  setBasket(items);
+}
+
+export const basketCount = () => getBasket().length;
+
+// ------------------------------------------------------------------ подсказки при наведении
+// Элементы с data-tip показывают подсказку при наведении и фокусе; значение всегда продублировано
+// в тексте рядом или в таблице, подсказка только добавляет подробности.
+export function attachTips(root) {
+  let tip = document.getElementById('ui-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'ui-tip';
+    tip.className = 'chart-tip ui-tip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+  }
+  const show = (el, x, y) => {
+    tip.textContent = '';
+    el.dataset.tip.split('\n').forEach((line, i) => {
+      const row = document.createElement('div');
+      row.className = i === 0 ? 'chart-tip__row ui-tip__head' : 'chart-tip__row';
+      row.textContent = line;
+      tip.appendChild(row);
+    });
+    tip.classList.add('is-visible');
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    let left = x + 14;
+    if (left + w > window.innerWidth - 8) left = x - w - 14;
+    tip.style.left = `${Math.max(8, left)}px`;
+    tip.style.top = `${Math.max(8, y - h - 10)}px`;
+  };
+  const hide = () => tip.classList.remove('is-visible');
+  root.querySelectorAll('[data-tip]').forEach((el) => {
+    el.addEventListener('pointermove', (e) => show(el, e.clientX, e.clientY));
+    el.addEventListener('pointerleave', hide);
+    el.addEventListener('focus', () => { const r = el.getBoundingClientRect(); show(el, r.left + r.width / 2, r.top); });
+    el.addEventListener('blur', hide);
+  });
+  return hide;
+}
+
 export function debounce(fn, ms) {
   let t;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
@@ -86,4 +158,43 @@ export const icons = {
   filter: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 4h11M4.5 8h7M6.5 12h3" stroke-linecap="round"/></svg>',
   scale: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3v14M5 17h10M4 7h12M4 7l-2 5h4L4 7Zm12 0-2 5h4l-2-5Z" stroke-linejoin="round" stroke-linecap="round"/></svg>',
   logo: '<svg viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="2"><path d="M2.5 11.5 6 7.5l3 2.5 4.5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  cart: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2.5 3.5h2l1.6 9h9.4l1.5-6.5H5.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7.5" cy="16" r="1.2" fill="currentColor"/><circle cx="14.5" cy="16" r="1.2" fill="currentColor"/></svg>',
+  plus: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10" stroke-linecap="round"/></svg>',
+  minus: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8h10" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3.5 8.5 3 3 6-7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  warn: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.5 14 13H2L8 2.5Z" stroke-linejoin="round"/><path d="M8 6.5v3M8 11.2v.1" stroke-linecap="round"/></svg>',
+  cross: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.2"/><path d="m5.8 5.8 4.4 4.4M10.2 5.8l-4.4 4.4" stroke-linecap="round"/></svg>',
+  question: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.2"/><path d="M6.4 6.3a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.6-.7 1.1v.3M8 11.2v.1" stroke-linecap="round"/></svg>',
 };
+
+// ------------------------------------------------------------------ проверка скидки: тексты
+const PROMO_ONLY = { magnum: 'Magnum', astore: 'A-Store' };
+
+export function discountCheckInfo(check, storeCode) {
+  if (!check) return null;
+  const s = check.status;
+  const ref = money(check.reference_price);
+  const days = check.observed_days != null && check.observed_days < check.window_days
+    ? ` (наблюдали ${num(check.observed_days)} ${plural(Math.round(check.observed_days), 'день', 'дня', 'дней')} до акции)` : '';
+  if (s === 'real') {
+    return { cls: 'ok', icon: icons.check, badge: 'скидка проверена', title: 'Скидка настоящая',
+      text: `За ${check.window_days} дней до акции товар не продавался дешевле ${ref}${days}. Сейчас цена ниже на ${pct(check.real_pct)}.` };
+  }
+  if (s === 'inflated') {
+    return { cls: 'warn', icon: icons.warn, badge: 'скидка завышена', title: 'Скидка меньше заявленной',
+      text: `За ${check.window_days} дней до акции товар продавался и за ${ref}${days}, поэтому реальное снижение — ${pct(check.real_pct)}, а не ${pct(check.claimed_pct)}, как на ярлыке.` };
+  }
+  if (s === 'no_drop') {
+    const higher = check.real_pct < 0;
+    return { cls: 'err', icon: icons.cross, badge: higher ? 'дороже, чем до акции' : 'цена не снизилась',
+      title: higher ? 'Цена выше, чем до акции' : 'Цена не снизилась',
+      text: `За ${check.window_days} дней до акции товар уже продавался за ${ref}${days} — ${higher ? 'дешевле' : 'не дороже'}, чем сейчас со «скидкой» ${pct(check.claimed_pct)}.` };
+  }
+  const promoOnly = PROMO_ONLY[storeCode];
+  const why = check.reason === 'short'
+    ? 'до начала акции товар наблюдали меньше суток.'
+    : promoOnly
+      ? `${promoOnly} публикует только акционные товары, поэтому цену до акции увидеть нельзя.`
+      : 'товар появился в каталоге уже со скидкой, цену до акции мы не видели.';
+  return { cls: 'muted', icon: icons.question, badge: null, title: 'Скидку пока не проверить', text: `Не с чем сравнить: ${why}` };
+}
