@@ -50,13 +50,17 @@ def _resolve(session: Session, ids: list[int]) -> dict[int, Product]:
     return out
 
 
-def _available(o: StoreProduct) -> bool:
-    return o.is_active and o.price is not None and o.is_available is not False
+def _available(o: StoreProduct, store_ids: set[int] | None = None) -> bool:
+    return (o.is_active and o.price is not None and o.is_available is not False
+            and (store_ids is None or o.store_id in store_ids))
 
 
-def compute(session: Session, items: list[tuple[int, int]]) -> dict:
-    stores = list(session.scalars(select(Store).order_by(Store.id)))
-    by_id = {s.id: s for s in stores}
+def compute(session: Session, items: list[tuple[int, int]], store_ids: set[int] | None = None) -> dict:
+    """store_ids — «Мои магазины» из настроек посетителя: остальные магазины не считаются
+    ни в итогах по магазинам, ни в самом дешёвом варианте покупки. None — все магазины."""
+    all_stores = list(session.scalars(select(Store).order_by(Store.id)))
+    by_id = {s.id: s for s in all_stores}
+    stores = [s for s in all_stores if store_ids is None or s.id in store_ids]
     products = _resolve(session, [pid for pid, _ in items])
     real_ids = sorted({p.id for p in products.values()})
     offers: dict[int, list[StoreProduct]] = {}
@@ -78,11 +82,11 @@ def compute(session: Session, items: list[tuple[int, int]]) -> dict:
             for t in totals.values():
                 t["missing"].append(req_id)
             continue
-        avail = [o for o in offers.get(p.id, []) if _available(o)]
+        avail = [o for o in offers.get(p.id, []) if _available(o, store_ids)]
         links: dict[int, dict] = {}
         if avail:
             for e in extras.get(p.id, ()):
-                if _available(e.offer):
+                if _available(e.offer, store_ids):
                     avail.append(e.offer)
                     links[e.offer.id] = ({"kind": "variants", "count": len(e.members)} if e.kind == assortment.VARIANTS
                                          else {"kind": "assortment", "product_id": e.offer.product_id})

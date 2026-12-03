@@ -18,6 +18,7 @@ from ..services import assortment
 from ..services import basket as basket_service
 from ..services import discounts
 from ..services import promos as promos_service
+from ..services import scope as scope_service
 from ..services import search as search_service
 from ..services import similar, users
 from ..timeutil import iso, utcnow
@@ -39,14 +40,19 @@ def _attach_checks(session: Session, cards: list[dict], offers: list[StoreProduc
                     o["discount_check"] = res
 
 
-def _cards(session: Session, rows: list[Product], ctx: Ctx) -> list[dict]:
-    """Карточки для списка: свои предложения, связи «в ассортименте» и проверка скидок."""
+def _cards(session: Session, rows: list[Product], ctx: Ctx,
+           scope: "scope_service.Scope | None" = None) -> list[dict]:
+    """Карточки для списка: свои предложения, связи «в ассортименте» и проверка скидок.
+    scope — «Мои магазины»: в карточке остаются только предложения выбранных магазинов."""
     ids = [p.id for p in rows]
     offers = load_offers(session, ids)
     extras = assortment.load_extras(session, ids)
     cards = [product_card(p, offers.get(p.id, []), ctx, extras.get(p.id)) for p in rows]
     _attach_checks(session, cards, [o for lst in offers.values() for o in lst]
                    + [e.offer for lst in extras.values() for e in lst])
+    if scope is not None:
+        for c in cards:
+            scope_service.rescope_card(c, scope.codes)
     return cards
 
 
@@ -141,9 +147,19 @@ def meta(session: Session = Depends(get_session)):
 
 
 def _filtered(q: str | None, store: str | None, category: str | None, min_price: float | None,
-              max_price: float | None, min_discount: float | None, compare: bool, session: Session):
+              max_price: float | None, min_discount: float | None, compare: bool, session: Session,
+              scope: "scope_service.Scope | None" = None, in_stock: bool = False):
+    """Запрос карточек по фильтрам каталога. Возвращает (запрос, план поиска, ключи сортировки
+    в пределах «Моих магазинов» или None, если магазины не ограничены)."""
     stmt = select(Product).where(_visible())
     pl = None
+    keys = None
+    if scope is not None:
+        sc = scope_service.offers_subquery(scope)
+        stmt = stmt.join(sc, sc.c.pid == Product.id)  # есть своё предложение в выбранном магазине
+        keys = scope_service.keys(session, sc, scope)
+    if in_stock:
+        stmt = stmt.where(scope_service.in_stock(scope))
     if q and q.strip():
         cond, pl = _search_condition(session, q)
         if cond is not None:
@@ -157,29 +173,37 @@ def _filtered(q: str | None, store: str | None, category: str | None, min_price:
         if cat is None:
             raise HTTPException(404, "Категория не найдена")
         stmt = stmt.where(Product.category_id == cat.id)
+    price = keys.lo if keys else Product.best_price
+    disc = keys.disc if keys else Product.max_discount_pct
     if min_price is not None:
-        stmt = stmt.where(Product.best_price >= min_price)
+        stmt = stmt.where(price >= min_price)
     if max_price is not None:
-        stmt = stmt.where(Product.best_price <= max_price)
+        stmt = stmt.where(price <= max_price)
     if min_discount:
-        stmt = stmt.where(Product.max_discount_pct >= min_discount)
+        stmt = stmt.where(disc >= min_discount)
     if compare:
         stmt = stmt.where(_comparable())
-    return stmt, pl
+        if keys is not None:
+            stmt = stmt.where(keys.comparable)  # есть с чем сравнить среди выбранных магазинов
+    return stmt, pl, keys
 
 
-def _order(stmt, sort: str, pl: "search_service.Plan | None"):
+def _order(stmt, sort: str, pl: "search_service.Plan | None", keys: "scope_service.Keys | None" = None):
     nulls_last = lambda col: case((col.is_(None), 1), else_=0)  # noqa: E731
+    price = keys.lo if keys else Product.best_price
     if sort == "price_asc":
-        return stmt.order_by(nulls_last(Product.best_price), Product.best_price.asc(), Product.id)
+        return stmt.order_by(nulls_last(price), price.asc(), Product.id)
     if sort == "price_desc":
-        return stmt.order_by(nulls_last(Product.best_price), Product.best_price.desc(), Product.id)
+        return stmt.order_by(nulls_last(price), price.desc(), Product.id)
     if sort == "discount":
-        return stmt.order_by(nulls_last(Product.max_discount_pct), Product.max_discount_pct.desc(), Product.id)
+        disc = keys.disc if keys else Product.max_discount_pct
+        return stmt.order_by(nulls_last(disc), disc.desc(), Product.id)
     if sort == "savings":
-        return stmt.order_by(nulls_last(Product.savings_pct), Product.savings_pct.desc(), Product.id)
+        sav = keys.savings if keys else Product.savings_pct
+        return stmt.order_by(nulls_last(sav), sav.desc(), Product.id)
     if sort == "unit_price":
-        return stmt.order_by(nulls_last(Product.best_unit_price), Product.unit_label, Product.best_unit_price, Product.id)
+        unit = keys.unit if keys else Product.best_unit_price
+        return stmt.order_by(nulls_last(unit), Product.unit_label, unit, Product.id)
     if sort == "name":
         return stmt.order_by(Product.name, Product.id)
     if sort == "updated":
@@ -206,14 +230,19 @@ def list_products(
     sort: str = "relevance",
     page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(24, ge=1, le=60),
+    scope: str | None = Query(None, max_length=200),
+    in_stock: bool = False,
     session: Session = Depends(get_session),
 ):
+    """scope — «Мои магазины» из настроек (коды через запятую), in_stock — «Только в наличии»."""
     if sort not in SORTS:
         sort = "relevance"
-    stmt, pl = _filtered(q, store, category, min_price, max_price, min_discount, compare, session)
+    sc = scope_service.parse(session, scope)
+    stmt, pl, keys = _filtered(q, store, category, min_price, max_price, min_discount, compare, session,
+                               scope=sc, in_stock=in_stock)
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = list(session.scalars(_order(stmt, sort, pl).offset((page - 1) * page_size).limit(page_size)))
-    items = _cards(session, rows, Ctx(session))
+    rows = list(session.scalars(_order(stmt, sort, pl, keys).offset((page - 1) * page_size).limit(page_size)))
+    items = _cards(session, rows, Ctx(session), sc)
     return {
         "items": items,
         "total": total,
@@ -368,30 +397,38 @@ def product_history(product_id: int, days: int = Query(90, ge=1, le=3650), sessi
 
 @router.get("/deals")
 def deals(kind: str = Query("cheaper_elsewhere"), limit: int = Query(12, ge=1, le=48),
-          category: str | None = None, session: Session = Depends(get_session)):
+          category: str | None = None, scope: str | None = Query(None, max_length=200),
+          session: Session = Depends(get_session)):
+    """Подборки главной. scope — «Мои магазины» из настроек (коды через запятую)."""
     ctx = Ctx(session)
-    # в подборки попадают только товары, которые сейчас можно купить хотя бы в одном магазине
-    in_stock = select(StoreProduct.id).where(
-        StoreProduct.product_id == Product.id, StoreProduct.is_active.is_(True),
-        or_(StoreProduct.is_available.is_(None), StoreProduct.is_available.is_(True))).exists()
-    base = select(Product).where(_visible(), in_stock)
+    sc = scope_service.parse(session, scope)
+    # в подборки попадают только товары, которые сейчас можно купить хотя бы в одном (из выбранных) магазине
+    base = select(Product).where(_visible(), scope_service.in_stock(sc))
+    keys = None
+    if sc is not None:
+        sub = scope_service.offers_subquery(sc)
+        base = base.join(sub, sub.c.pid == Product.id)
+        keys = scope_service.keys(session, sub, sc)
     if category:
         cat = session.scalar(select(Category).where(Category.slug == category))
         if cat is not None:
             base = base.where(Product.category_id == cat.id)
     extra: dict[int, dict] = {}
     if kind == "cheaper_elsewhere":
-        rows = list(session.scalars(base.where(_comparable(), Product.savings_pct >= 1)
-                                    .order_by(Product.savings_pct.desc(), Product.id).limit(limit)))
+        sav = keys.savings if keys else Product.savings_pct
+        stmt = base.where(_comparable(), sav >= 1)
+        if keys is not None:
+            stmt = stmt.where(keys.comparable)
+        rows = list(session.scalars(stmt.order_by(sav.desc(), Product.id).limit(limit)))
     elif kind == "discounts":
-        rows = list(session.scalars(base.where(Product.max_discount_pct.is_not(None),
-                                               Product.is_markdown.is_(False))
-                                    .order_by(Product.max_discount_pct.desc(), Product.id).limit(limit)))
+        disc = keys.disc if keys else Product.max_discount_pct
+        rows = list(session.scalars(base.where(disc.is_not(None), Product.is_markdown.is_(False))
+                                    .order_by(disc.desc(), Product.id).limit(limit)))
     elif kind == "price_drops":
-        rows, extra = _price_drops(session, base, limit)
+        rows, extra = _price_drops(session, base, limit, sc.ids if sc else None)
     else:
         raise HTTPException(400, "Неизвестный тип подборки")
-    items = _cards(session, rows, ctx)
+    items = _cards(session, rows, ctx, sc)
     for p, card in zip(rows, items):
         card.update(extra.get(p.id, {}))
     return {"kind": kind, "items": items}
@@ -440,19 +477,25 @@ def promos_archive(store: str | None = Query(None, max_length=32), category: str
 
 
 @router.get("/basket")
-def basket(items: str = Query("", max_length=2000), session: Session = Depends(get_session)):
-    """Стоимость корзины по магазинам. items — «id:количество» через запятую, например 12:2,15:1."""
+def basket(items: str = Query("", max_length=2000), scope: str | None = Query(None, max_length=200),
+           session: Session = Depends(get_session)):
+    """Стоимость корзины по магазинам. items — «id:количество» через запятую, например 12:2,15:1;
+    scope — «Мои магазины» из настроек: считаются только они."""
     parsed = basket_service.parse_items(items)
-    return basket_service.compute(session, parsed)
+    sc = scope_service.parse(session, scope)
+    return basket_service.compute(session, parsed, store_ids=set(sc.ids) if sc else None)
 
 
-def _price_drops(session: Session, base, limit: int):
-    """Товары по минимальной цене за всё время наблюдения после недавнего снижения."""
+def _price_drops(session: Session, base, limit: int, store_ids: list[int] | None = None):
+    """Товары по минимальной цене за всё время наблюдения после недавнего снижения
+    (store_ids — снижение цены только в этих магазинах)."""
     since = utcnow() - timedelta(days=30)
     changed = select(PriceHistory.store_product_id).where(
         PriceHistory.event == "price", PriceHistory.recorded_at >= since).distinct()
-    sps = {sp.id: sp for sp in session.scalars(select(StoreProduct).where(
-        StoreProduct.id.in_(changed), StoreProduct.is_active.is_(True), StoreProduct.is_markdown.is_(False)))}
+    cond = [StoreProduct.id.in_(changed), StoreProduct.is_active.is_(True), StoreProduct.is_markdown.is_(False)]
+    if store_ids:
+        cond.append(StoreProduct.store_id.in_(store_ids))
+    sps = {sp.id: sp for sp in session.scalars(select(StoreProduct).where(*cond))}
     if not sps:
         return [], {}
     hist: dict[int, list[PriceHistory]] = defaultdict(list)

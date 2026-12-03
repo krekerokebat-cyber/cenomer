@@ -8,10 +8,13 @@ import { viewAnalytics } from './analytics.js';
 import { viewBasket } from './basket.js';
 import { viewAccount, renderHeaderAccount, syncFavButtons } from './account.js';
 import { viewPromos } from './promos.js';
+import { viewSettings, applyTheme, applyAccess, prefs, setPrefs, scopeCodes, scopeParam, SORT_LABELS } from './settings.js';
 
 const app = document.getElementById('app');
-const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null };
+const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null, closeMore: null };
 
+applyTheme();
+applyAccess();
 document.getElementById('logo-mark').innerHTML = icons.logo;
 
 // ------------------------------------------------------------------ аккаунт (необязательный)
@@ -36,11 +39,70 @@ document.addEventListener('click', (e) => {
 
 // ------------------------------------------------------------------ корзина: счётчик и кнопки «в корзину»
 function renderBasketCount() {
-  const el = document.getElementById('basket-count');
   const n = basketCount();
-  el.hidden = !n;
-  el.textContent = n ? String(n) : '';
+  document.querySelectorAll('[data-basket-count]').forEach((el) => {
+    el.hidden = !n;
+    el.textContent = n ? String(n > 99 ? '99+' : n) : '';
+  });
 }
+
+// ------------------------------------------------------------------ нижнее меню на телефоне
+// Главные разделы всегда под пальцем: Каталог, Сравнение, Скидки, Корзина; остальное — в «Ещё».
+const MORE_KEYS = ['promos', 'analytics', 'settings', 'account'];
+
+function moreHTML() {
+  const key = navKey();
+  const link = (href, k, icon, title, sub) => `
+    <a class="more__link ${key === k ? 'is-active' : ''}" href="${href}" data-link ${key === k ? 'aria-current="page"' : ''}>
+      ${icon}<span class="more__text"><b>${title}</b><small>${sub}</small></span></a>`;
+  const rows = [
+    link('/promos', 'promos', icons.archive, 'Архив акций', 'Как часто магазины повторяют скидки'),
+    link('/analytics', 'analytics', icons.chart, 'Аналитика', 'Кто чаще снижает цены и что дорожает'),
+    auth.user
+      ? link('/account', 'account', icons.heart, 'Избранное и кабинет', 'Подборки «Для вас», мой индекс цен')
+      : `<button class="more__link" type="button" data-auth="login">${icons.user}<span class="more__text"><b>Войти</b><small>Избранное, уведомления и подборки «Для вас»</small></span></button>`,
+    link('/settings', 'settings', icons.settings, 'Настройки', 'Тема, шрифт, мои магазины, вид каталога'),
+  ];
+  return `<div class="more__backdrop"></div>
+    <div class="more__panel" role="dialog" aria-label="Другие разделы">${rows.join('')}</div>`;
+}
+
+function mountTabbar() {
+  const bar = document.createElement('nav');
+  bar.className = 'tabbar';
+  bar.setAttribute('aria-label', 'Разделы');
+  bar.innerHTML = `
+    <a class="tabbar__item" href="/catalog" data-link data-nav="catalog">${icons.grid}<span>Каталог</span></a>
+    <a class="tabbar__item" href="/catalog?compare=1&amp;sort=savings" data-link data-nav="compare">${icons.scale}<span>Сравнение</span></a>
+    <a class="tabbar__item" href="/catalog?sort=discount&amp;min_discount=1" data-link data-nav="discounts">${icons.percent}<span>Скидки</span></a>
+    <a class="tabbar__item" href="/basket" data-link data-nav="basket">${icons.cart}<span>Корзина</span><b class="nav__count tabbar__count num" data-basket-count hidden></b></a>
+    <button class="tabbar__item" type="button" id="tabbar-more" aria-expanded="false" aria-controls="more-sheet">${icons.more}<span>Ещё</span></button>`;
+  const sheet = document.createElement('div');
+  sheet.className = 'more';
+  sheet.id = 'more-sheet';
+  sheet.hidden = true;
+  document.body.append(bar, sheet);
+  const btn = bar.querySelector('#tabbar-more');
+  const close = (focusBtn = false) => {
+    if (sheet.hidden) return;
+    sheet.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    if (focusBtn) btn.focus();
+  };
+  const open = () => {
+    sheet.innerHTML = moreHTML();
+    sheet.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    const first = sheet.querySelector('.more__link');
+    if (first) first.focus({ preventScroll: true });
+  };
+  btn.addEventListener('click', () => (sheet.hidden ? open() : close(true)));
+  // пункт меню или фон — закрыть (переход по ссылке делает общий обработчик data-link)
+  sheet.addEventListener('click', (e) => { if (e.target.closest('.more__link, .more__backdrop')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(true); });
+  state.closeMore = close;
+}
+mountTabbar();
 
 function syncAddButtons(root = document) {
   root.querySelectorAll('[data-add]').forEach((b) => {
@@ -121,15 +183,27 @@ document.addEventListener('error', (e) => {
   }
 }, true);
 
-function setNav() {
+function navKey() {
   const p = location.pathname;
   const qs = new URLSearchParams(location.search);
-  let key = null;
-  if (p === '/catalog') key = qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
-  else if (p === '/analytics') key = 'analytics';
-  else if (p === '/basket') key = 'basket';
-  else if (p === '/promos') key = 'promos';
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('is-active', a.dataset.nav === key));
+  if (p === '/catalog') return qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
+  if (p === '/analytics') return 'analytics';
+  if (p === '/basket') return 'basket';
+  if (p === '/promos') return 'promos';
+  if (p === '/settings') return 'settings';
+  if (p.startsWith('/account')) return 'account';
+  return null;
+}
+
+function setNav() {
+  const key = navKey();
+  document.querySelectorAll('[data-nav]').forEach((a) => {
+    const on = a.dataset.nav === key;
+    a.classList.toggle('is-active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  const more = document.getElementById('tabbar-more');
+  if (more) more.classList.toggle('is-active', MORE_KEYS.includes(key));
 }
 
 async function route() {
@@ -138,6 +212,7 @@ async function route() {
   const path = location.pathname;
   if (state.lastPath !== path) window.scrollTo(0, 0);
   state.lastPath = path;
+  if (state.closeMore) state.closeMore();
   setNav();
   const hs = document.getElementById('header-search');
   hs.style.visibility = path === '/' ? 'hidden' : 'visible';
@@ -149,6 +224,7 @@ async function route() {
     if (path === '/analytics') return await viewAnalytics(viewCtx);
     if (path === '/basket') return await viewBasket(viewCtx);
     if (path === '/promos') return await viewPromos(viewCtx);
+    if (path === '/settings') return await viewSettings(viewCtx);
     const acc = path.match(/^\/account(?:\/([a-z-]+))?\/?$/);
     if (acc) { await authReady; return await viewAccount(viewCtx, acc[1] || 'favorites'); }
     const m = path.match(/^\/product\/(\d+)\/?$/);
@@ -280,7 +356,7 @@ function cardHTML(p, extra = {}) {
   if (offers.length >= 2) {
     prices = offers.map((o) => `
       <div class="offer-line ${o.store === p.best_store ? 'is-best' : 'is-worse'}">
-        <span class="offer-line__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i>${esc(o.store_name)}${linkTag(o)}</span>
+        <span class="offer-line__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i><span class="offer-line__name">${esc(o.store_name)}</span>${linkTag(o)}</span>
         <span class="offer-line__price num">${o.old_price ? `<s>${money(o.old_price)}</s>` : ''}${o.link && o.link.kind === 'variants' && o.link.count > 1 ? 'от ' : ''}${money(o.price)}</span>
       </div>`).join('');
     prices += p.savings_abs > 0
@@ -434,8 +510,14 @@ async function loadDeals(kind) {
   if (!sec) return;
   const grid = sec.querySelector('.grid');
   try {
-    const res = await api(`/api/deals?kind=${kind}&limit=8`);
+    const sp = scopeParam(state.meta && state.meta.stores);  // «Мои магазины» из настроек
+    const res = await api(`/api/deals?kind=${kind}&limit=8${sp ? '&' + sp : ''}`);
     if (!res.items.length) {
+      const codes = scopeCodes(state.meta && state.meta.stores);
+      if (kind === 'cheaper_elsewhere' && codes && codes.length === 1) {
+        grid.outerHTML = `<div class="notice">${icons.info}<span>В <a href="/settings#stores" data-link>настройках</a> выбран один магазин — сравнивать цены не с чем.</span></div>`;
+        return;
+      }
       const msg = kind === 'price_drops'
         ? 'История цен только начала накапливаться. Как только цены начнут снижаться, такие товары появятся здесь — данные обновляются автоматически.'
         : kind === 'cheaper_elsewhere'
@@ -451,25 +533,28 @@ async function loadDeals(kind) {
 }
 
 // ------------------------------------------------------------------ каталог
-const SORT_LABELS = {
-  relevance: 'Рекомендуемые', price_asc: 'Сначала дешёвые', price_desc: 'Сначала дорогие',
-  discount: 'По размеру скидки', savings: 'По экономии', unit_price: 'По цене за кг / л', updated: 'Недавно изменились',
-};
+// Сортировка и «Только в наличии» по умолчанию берутся из «Настроек»; в адресе страницы они
+// появляются, только если выбраны вручную. Поиск по умолчанию — «Рекомендуемые» (самые подходящие).
+const defaultSort = (query) => (query ? 'relevance' : prefs().sort);
 
 function readFilters() {
   const q = new URLSearchParams(location.search);
+  const query = q.get('q') || '';
+  const stock = q.get('in_stock');
   return {
-    q: q.get('q') || '',
+    q: query,
     store: (q.get('store') || '').split(',').filter(Boolean),
     category: q.get('category') || '',
     min_price: q.get('min_price') || '',
     max_price: q.get('max_price') || '',
     min_discount: q.get('min_discount') || '',
     compare: q.get('compare') === '1',
-    sort: q.get('sort') || 'relevance',
+    sort: SORT_LABELS[q.get('sort')] ? q.get('sort') : defaultSort(query),
+    in_stock: stock === '1' ? true : stock === '0' ? false : prefs().inStock,
   };
 }
 
+// Адрес страницы каталога
 function filtersToQuery(f) {
   const q = new URLSearchParams();
   if (f.q) q.set('q', f.q);
@@ -479,13 +564,30 @@ function filtersToQuery(f) {
   if (f.max_price) q.set('max_price', f.max_price);
   if (f.min_discount) q.set('min_discount', f.min_discount);
   if (f.compare) q.set('compare', '1');
-  if (f.sort && f.sort !== 'relevance') q.set('sort', f.sort);
+  if (f.sort && (f.sort !== 'relevance' || defaultSort(f.q) !== 'relevance')) q.set('sort', f.sort);
+  if (f.in_stock !== prefs().inStock) q.set('in_stock', f.in_stock ? '1' : '0');
+  return q.toString();
+}
+
+// Запрос к /api/products: сортировка и наличие — всегда явно, плюс «Мои магазины»
+function filtersToApi(f, scope) {
+  const q = new URLSearchParams(filtersToQuery(f));
+  q.delete('in_stock');
+  q.delete('sort');
+  if (f.sort !== 'relevance') q.set('sort', f.sort);
+  if (f.in_stock) q.set('in_stock', 'true');
+  if (scope) q.set('scope', scope.join(','));
   return q.toString();
 }
 
 async function viewCatalog() {
   const meta = await getMeta();
   const f = readFilters();
+  // «Мои магазины»: в фильтре только они; магазин из ссылки, скрытый в настройках, не учитывается
+  const scope = scopeCodes(meta.stores);
+  const shownStores = scope ? meta.stores.filter((s) => scope.includes(s.code)) : meta.stores;
+  if (scope) f.store = f.store.filter((c) => scope.includes(c));
+  const view = prefs().view;
   const cat = meta.categories.find((c) => c.slug === f.category);
   let title = 'Каталог';
   if (f.q) title = `Результаты по запросу «${f.q}»`;
@@ -503,12 +605,14 @@ async function viewCatalog() {
             <b>Фильтры</b><button class="btn btn--ghost btn--sm" id="filters-close" aria-label="Закрыть">${icons.close}</button></div>
           <div>
             <h3 class="filter__title">Магазины</h3>
-            ${meta.stores.map((s) => `
+            ${shownStores.map((s) => `
               <label class="check"><input type="checkbox" value="${s.code}" data-f="store" ${f.store.includes(s.code) ? 'checked' : ''}>
               <span class="store-tag" style="color:inherit"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>
               <small class="faint num" style="margin-left:auto">${num(s.active_offers)}</small></label>`).join('')}
+            ${scope ? `<p class="faint filter__note">Остальные магазины скрыты в <a href="/settings#stores" data-link>настройках</a>.</p>` : ''}
           </div>
           <label class="toggle"><span>Только есть в нескольких магазинах</span><input type="checkbox" data-f="compare" ${f.compare ? 'checked' : ''}></label>
+          <label class="toggle"><span>Только в наличии</span><input type="checkbox" data-f="in_stock" ${f.in_stock ? 'checked' : ''}></label>
           <div>
             <h3 class="filter__title">Скидка</h3>
             <div class="seg" id="seg-discount">${discOpts.map(([v, l]) => `<button type="button" data-v="${v}" class="${(f.min_discount || '') === v || (v === '' && !f.min_discount) ? 'is-active' : ''}">${l}</button>`).join('')}</div>
@@ -533,11 +637,15 @@ async function viewCatalog() {
             <div class="results__tools">
               <button class="btn btn--sm filters-toggle" id="filters-open" type="button">${icons.filter}Фильтры</button>
               <select class="select" id="sort" aria-label="Сортировка">${Object.entries(SORT_LABELS).map(([k, l]) => `<option value="${k}" ${f.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+              <div class="seg seg--2 view-toggle" role="group" aria-label="Вид каталога">
+                <button type="button" data-view="grid" class="${view === 'grid' ? 'is-active' : ''}" aria-pressed="${view === 'grid'}" title="Сеткой" aria-label="Сеткой">${icons.grid}</button>
+                <button type="button" data-view="list" class="${view === 'list' ? 'is-active' : ''}" aria-pressed="${view === 'list'}" title="Списком" aria-label="Списком">${icons.list}</button>
+              </div>
             </div>
           </div>
           <div class="active-filters" id="active-filters"></div>
           <div id="corrected"></div>
-          <div class="grid grid--3" id="results">${skeletons(6)}</div>
+          <div class="grid grid--3 ${view === 'list' ? 'grid--list' : ''}" id="results">${skeletons(6)}</div>
           <div class="load-more" id="more"></div>
         </section>
       </div>
@@ -556,6 +664,17 @@ async function viewCatalog() {
     apply({ store: codes });
   }));
   app.querySelector('input[data-f="compare"]').addEventListener('change', (e) => apply({ compare: e.target.checked }));
+  app.querySelector('input[data-f="in_stock"]').addEventListener('change', (e) => apply({ in_stock: e.target.checked }));
+  // вид каталога запоминается в «Настройках» и меняется без перезагрузки результатов
+  app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+    const v = setPrefs({ view: b.dataset.view }).view;
+    app.querySelectorAll('[data-view]').forEach((x) => {
+      x.classList.toggle('is-active', x.dataset.view === v);
+      x.setAttribute('aria-pressed', String(x.dataset.view === v));
+    });
+    const res = app.querySelector('#results');
+    if (res && res.classList.contains('grid')) res.classList.toggle('grid--list', v === 'list');
+  }));
   app.querySelectorAll('#seg-discount button').forEach((b) => b.addEventListener('click', () => apply({ min_discount: b.dataset.v })));
   app.querySelectorAll('[data-cat]').forEach((el) => el.addEventListener('click', () => apply({ category: el.dataset.cat })));
   const priceApply = debounce(() => {
@@ -585,8 +704,13 @@ async function viewCatalog() {
   if (f.compare) chips.push(['compare', 'Есть в нескольких магазинах']);
   if (f.min_discount) chips.push(['min_discount', `Скидка от ${f.min_discount}%`]);
   if (f.min_price || f.max_price) chips.push(['price', `Цена ${f.min_price ? 'от ' + num(+f.min_price) : ''} ${f.max_price ? 'до ' + num(+f.max_price) : ''} ₸`]);
+  if (f.in_stock) chips.push(['in_stock', 'В наличии']);
   const af = app.querySelector('#active-filters');
-  af.innerHTML = chips.map(([k, l]) => `<button class="chip is-active" data-rm="${esc(k)}" type="button">${esc(l)} ${icons.close}</button>`).join('');
+  // «Мои магазины» не снимаются здесь — только в настройках, поэтому это ссылка, а не кнопка
+  const scopeChip = scope
+    ? `<a class="chip chip--scope" href="/settings#stores" data-link title="Изменить в настройках">Мои магазины: ${esc(shownStores.map((s) => s.name).join(', '))} ${icons.settings}</a>`
+    : '';
+  af.innerHTML = scopeChip + chips.map(([k, l]) => `<button class="chip is-active" data-rm="${esc(k)}" type="button">${esc(l)} ${icons.close}</button>`).join('');
   af.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
     const k = b.dataset.rm;
     if (k === 'q') apply({ q: '' });
@@ -595,13 +719,14 @@ async function viewCatalog() {
     else if (k === 'compare') apply({ compare: false });
     else if (k === 'min_discount') apply({ min_discount: '' });
     else if (k === 'price') apply({ min_price: '', max_price: '' });
+    else if (k === 'in_stock') apply({ in_stock: false });
   }));
 
   let page = 1;
   const grid = app.querySelector('#results');
   const more = app.querySelector('#more');
   const count = app.querySelector('#count');
-  const base = filtersToQuery(f);
+  const base = filtersToApi(f, scope);
   const fixBox = app.querySelector('#corrected');
   if (f.q) track('search', { query: f.q });
   const load = async (append) => {
@@ -613,7 +738,12 @@ async function viewCatalog() {
         : '';
     }
     if (!res.total) {
-      grid.outerHTML = `<div class="empty" id="results"><div class="empty__title">Ничего не найдено</div><p>Попробуйте изменить запрос или сбросить фильтры.</p></div>`;
+      const hint = f.compare && scope && scope.length === 1
+        ? `В <a href="/settings#stores" data-link>настройках</a> выбран один магазин — сравнивать цены не с чем.`
+        : scope
+          ? `Попробуйте изменить запрос или сбросить фильтры. Учитываются только ваши магазины — их можно изменить в <a href="/settings#stores" data-link>настройках</a>.`
+          : 'Попробуйте изменить запрос или сбросить фильтры.';
+      grid.outerHTML = `<div class="empty" id="results"><div class="empty__title">Ничего не найдено</div><p>${hint}</p></div>`;
       more.innerHTML = '';
       return;
     }
@@ -731,7 +861,7 @@ async function viewProduct(id) {
         ${linkHTML}
         ${checkHTML}
         <div class="offer__actions">
-          <span class="faint" style="font-size:12.5px">${esc(o.name)}${o.match_method ? ' · ' + esc(MATCH_TEXT[o.match_method] || '') : ''}</span>
+          <span class="faint" style="font-size:calc(12.5px * var(--fz))">${esc(o.name)}${o.match_method ? ' · ' + esc(MATCH_TEXT[o.match_method] || '') : ''}</span>
           ${o.url ? `<a class="btn btn--sm" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer nofollow" data-track-store="${esc(o.store)}" data-track-product="${p.id}">Открыть в ${esc(o.store_name)} ${icons.ext}</a>` : ''}
         </div>
       </div>`;

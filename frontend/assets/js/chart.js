@@ -140,8 +140,8 @@ export function renderPriceChart(root, data, { emptyText } = {}) {
       for (const c of b.changes) {
         if (c.event === 'carry') continue;
         const gone = c.event === 'disappeared';
-        const m = el('circle', { class: 'marker', cx: x(c.t), cy: y(c.price), r: 4, fill: gone ? '#141417' : color }, svg);
-        if (gone) m.style.stroke = color;
+        const m = el('circle', { class: 'marker', cx: x(c.t), cy: y(c.price), r: 4, fill: color }, svg);
+        if (gone) { m.style.fill = 'var(--surface-1)'; m.style.stroke = color; } // полый кружок под цвет темы
       }
       const lastSeg = b.segs[b.segs.length - 1];
       if (lastSeg && b.s.is_active) ends.push({ y: y(lastSeg.price), x: x(lastSeg.t1), price: lastSeg.price, color });

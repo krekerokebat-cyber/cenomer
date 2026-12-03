@@ -7,6 +7,23 @@
   <meta name="description" content="Сравнение цен в магазинах Magnum, Arbuz и A-Store: где дешевле, текущие скидки и история цен.">
   <title>Ценомер — сравнение цен в Magnum, Arbuz и A-Store</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script>
+    // Тема, крупный шрифт и «меньше анимации» — до загрузки стилей, чтобы страница не мигала
+    // и не перестраивалась (выбор — в «Настройках», см. assets/js/settings.js)
+    (function () {
+      var t = 'dark', p = {}, root = document.documentElement;
+      try {
+        t = localStorage.getItem('cenomer.theme') || 'dark';
+        p = JSON.parse(localStorage.getItem('cenomer.prefs') || '{}') || {};
+      } catch (e) { /* приватный режим или повреждённая запись */ }
+      if (t === 'system') t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      if (t !== 'light') t = 'dark';
+      root.setAttribute('data-theme', t);
+      if (t === 'light') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f5f5f7');
+      if (p.fontLarge === true) root.setAttribute('data-font', 'large');
+      if (p.lessMotion === true) root.setAttribute('data-motion', 'reduce');
+    })();
+  </script>
   <link rel="stylesheet" href="/assets/css/app.css">
 </head>
 <body>
@@ -19,9 +36,9 @@
         <a href="/catalog" data-link data-nav="catalog">Каталог</a>
         <a href="/catalog?compare=1&amp;sort=savings" data-link data-nav="compare">Сравнение</a>
         <a href="/catalog?sort=discount&amp;min_discount=1" data-link data-nav="discounts">Скидки</a>
+        <a href="/basket" data-link data-nav="basket" class="nav__basket">Корзина<span class="nav__count num" data-basket-count hidden></span></a>
         <a href="/promos" data-link data-nav="promos">Архив акций</a>
         <a href="/analytics" data-link data-nav="analytics">Аналитика</a>
-        <a href="/basket" data-link data-nav="basket" class="nav__basket">Корзина<span class="nav__count num" id="basket-count" hidden></span></a>
       </nav>
       <div class="header__search" id="header-search"></div>
       <div class="header__meta" id="header-meta"></div>

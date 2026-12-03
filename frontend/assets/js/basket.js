@@ -1,10 +1,17 @@
 // Умная корзина: стоимость списка покупок в каждом магазине и самый дешёвый вариант.
 import { api, esc, money, plural, icons, dateTime, dateShort, getBasket, setBasket, setBasketQty, attachTips } from './lib.js';
+import { scopeCodes, scopeParam } from './settings.js';
 
 export async function viewBasket(ctx) {
   const { app, state } = ctx;
   document.title = 'Корзина — Ценомер';
-  await ctx.getMeta();
+  const meta = await ctx.getMeta();
+  // «Мои магазины» из настроек: корзина считается только по ним
+  const codes = scopeCodes(meta.stores);
+  const scopeQ = scopeParam(meta.stores);
+  const scopeNote = codes
+    ? `<a class="chip chip--scope" href="/settings#stores" data-link title="Изменить в настройках">Только мои магазины: ${esc(meta.stores.filter((s) => codes.includes(s.code)).map((s) => s.name).join(', '))} ${icons.settings}</a>`
+    : '';
   let seq = 0;
   let subsCache = { key: null, items: {} };
 
@@ -28,7 +35,7 @@ export async function viewBasket(ctx) {
     } else {
       app.querySelector('.basket').classList.add('is-loading');
     }
-    const res = await api(`/api/basket?items=${items.map((x) => `${x.id}:${x.qty}`).join(',')}`);
+    const res = await api(`/api/basket?items=${items.map((x) => `${x.id}:${x.qty}`).join(',')}${scopeQ ? '&' + scopeQ : ''}`);
     if (my !== seq) return;
     draw(res);
   };
@@ -73,7 +80,7 @@ export async function viewBasket(ctx) {
         </div>`;
     };
     const optRow = `
-      <div class="mrow mrow--opt" tabindex="0" data-tip="${esc(`Лучшие цены по всем магазинам\nИтого: ${money(opt.total)}\nЕсть ${opt.available} из ${n}`)}">
+      <div class="mrow mrow--opt" tabindex="0" data-tip="${esc(`Лучшие цены по ${codes ? 'вашим' : 'всем'} магазинам\nИтого: ${money(opt.total)}\nЕсть ${opt.available} из ${n}`)}">
         <div class="mrow__name"><i class="store-dot" style="background:var(--accent)"></i>По лучшим ценам
           <span class="badge badge--muted">${opt.available} из ${n}</span></div>
         <div class="mrow__bar mrow__bar--split">${opt.split.map((s) => `<i style="width:${Math.max(1, (s.total / maxTotal) * 100)}%;background:${esc(color(s.store))}"></i>`).join('')}</div>
@@ -127,6 +134,7 @@ export async function viewBasket(ctx) {
             <div class="results__count">${n} ${plural(n, 'товар', 'товара', 'товаров')}${res.last_checked_at ? ` · цены проверены ${esc(dateTime(res.last_checked_at))}` : ''}</div></div>
           <button class="btn btn--ghost btn--sm" id="clear-basket" type="button">Очистить корзину</button>
         </div>
+        ${scopeNote ? `<div class="active-filters">${scopeNote}</div>` : ''}
         <div class="verdict ${bestSingle || opt.available ? '' : 'verdict--neutral'}">
           <div class="verdict__icon">${icons.cart}</div>
           <div><div class="verdict__title num">${esc(head.title)}</div><div class="verdict__sub">${esc(head.sub)}</div></div>
@@ -177,7 +185,12 @@ export async function viewBasket(ctx) {
   };
 
   const drawSubstitutes = (box, found, subs) => {
-    const rows = found.map((it) => ({ it, c: subs[String(it.product_id)] })).filter((x) => x.c);
+    // Замена считается по лучшим ценам всех магазинов. При «Моих магазинах» показываем её, только если
+    // замена дешевле всего в одном из ваших магазинов и ваш товар сравнивался по той же цене, что в корзине —
+    // иначе экономия была бы посчитана по ценам скрытых магазинов.
+    const fits = (it, c) => !codes || (codes.includes(c.best_store)
+      && Math.abs(c.match.equiv_price + c.match.savings_abs - it.best_price) < 0.01);
+    const rows = found.map((it) => ({ it, c: subs[String(it.product_id)] })).filter((x) => x.c && fits(x.it, x.c));
     if (!rows.length) { box.innerHTML = ''; return; }
     const total = rows.reduce((s, { it, c }) => s + c.match.savings_abs * it.qty, 0);
     const color = (code) => (ctx.storeInfo(code) || {}).color || '#888';

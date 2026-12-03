@@ -5,6 +5,7 @@ import {
   getBasket, setBasket,
 } from './lib.js';
 import { renderLineChart } from './linechart.js';
+import { appearancePanelHTML, bindAppearance } from './settings.js';
 
 const TABS = [
   ['favorites', 'Избранное'],
@@ -36,14 +37,18 @@ export function toast(text, kind = '') {
 export function renderHeaderAccount() {
   const box = document.getElementById('header-account');
   if (!box) return;
-  if (!auth.loaded) { box.innerHTML = ''; return; }
+  // «Настройки» (тема) доступны всем; на телефоне они в меню «Ещё», а значок в шапке скрыт
+  const onSettings = location.pathname === '/settings';
+  const gear = `<a class="hacc__icon hacc__settings ${onSettings ? 'is-active' : ''}" href="/settings" data-link data-nav="settings"
+      title="Настройки" aria-label="Настройки" ${onSettings ? 'aria-current="page"' : ''}>${icons.settings}</a>`;
+  if (!auth.loaded) { box.innerHTML = gear; return; }
   if (!auth.user) {
-    box.innerHTML = `<button class="btn btn--sm hacc__login" type="button" data-auth="login">${icons.user}<span>Войти</span></button>`;
+    box.innerHTML = `${gear}<button class="btn btn--sm hacc__login" type="button" data-auth="login">${icons.user}<span>Войти</span></button>`;
     return;
   }
   const n = auth.unread;
   const letter = (auth.user.email || '?')[0].toUpperCase();
-  box.innerHTML = `
+  box.innerHTML = `${gear}
     <a class="hacc__icon" href="/account/notifications" data-link title="Уведомления"
        aria-label="Уведомления${n ? `, новых: ${n}` : ''}">${icons.bell}${n ? `<span class="hacc__badge num">${n > 99 ? '99+' : n}</span>` : ''}</a>
     <a class="hacc__avatar" href="/account" data-link title="Личный кабинет — ${esc(auth.user.email)}"
@@ -409,7 +414,7 @@ function itemsTable(items) {
       <thead><tr><th>Товар</th><th class="r">В начале периода</th><th class="r">Сейчас</th><th class="r">Изменение</th></tr></thead>
       <tbody>${items.map((it) => `<tr class="${it.in_index ? '' : 'is-off'}">
         <td><a href="/product/${it.product_id}" data-link class="tlink">${esc(it.name || 'Товар')}</a>${it.size_text ? ` <span class="faint">${esc(it.size_text)}</span>` : ''}
-          ${it.in_index ? '' : `<div class="faint" style="font-size:12px">${it.price_now == null ? 'сейчас нет цены' : 'нет цены на начало периода'} — в индекс не входит</div>`}</td>
+          ${it.in_index ? '' : `<div class="faint" style="font-size:calc(12px * var(--fz))">${it.price_now == null ? 'сейчас нет цены' : 'нет цены на начало периода'} — в индекс не входит</div>`}</td>
         <td class="r num">${money(it.price_start)}</td><td class="r num">${money(it.price_now)}</td>
         <td class="r num"><b class="${chgCls(it.change_pct)}">${it.change_pct == null ? '—' : signed(it.change_pct)}</b></td></tr>`).join('')}
       </tbody></table></div>`;
@@ -444,6 +449,7 @@ async function tabNotifications(ctx, body) {
 // --- Настройки
 function tabSettings(ctx, body) {
   body.innerHTML = `
+    ${appearancePanelHTML({ moreLink: true })}
     <div class="acc-cols">
       <section class="card panel acc-panel">
         <h2 class="panel__title">Аккаунт</h2>
@@ -468,6 +474,8 @@ function tabSettings(ctx, body) {
         <div class="form__error" role="alert" hidden></div>
       </form>
     </section>`;
+  const offTheme = bindAppearance(body);
+  if (offTheme) ctx.state.cleanup.push(offTheme);
   body.querySelector('#logout').addEventListener('click', async (e) => {
     e.target.disabled = true;
     try {

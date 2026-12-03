@@ -135,7 +135,7 @@ function render(body, data, ctx) {
     return `
       <div class="drow">
         <div class="drow__head">
-          <span class="store-tag" style="color:var(--text);font-size:14px"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>
+          <span class="store-tag" style="color:var(--text);font-size:calc(14px * var(--fz))"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>
           <span class="muted">${num(d.discounted)} ${plural(d.discounted, 'товар', 'товара', 'товаров')} со скидкой${d.avg_claimed_pct != null ? ` · в среднем −${nf1.format(d.avg_claimed_pct)}% на ярлыке` : ''}</span>
         </div>
         <div class="segbar" role="img" aria-label="${esc(segs.map((x) => `${x.label}: ${x.n}`).join(', '))}">
