@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -16,13 +17,15 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from ..models import Favorite, Product, StoreProduct, User, UserEvent, UserSession
+from ..models import BasketItem, Favorite, Product, StoreProduct, User, UserEvent, UserSession
 from ..timeutil import utcnow
 
 SESSION_COOKIE = "ck_session"
 SESSION_DAYS = 30
 SEEN_EVERY = timedelta(minutes=10)     # как часто обновлять «был на сайте» (меньше записей в базу)
 MAX_FAVORITES = 300
+BASKET_MAX = 100                       # как в браузере (lib.js)
+BASKET_QTY_MAX = 99
 EVENT_KEEP_DAYS = 365                  # журнал действий хранится год
 EVENT_DEDUP = timedelta(seconds=30)    # повтор того же действия чаще не записывается
 PASSWORD_MIN = 8
@@ -160,6 +163,55 @@ def remove_favorite(session: Session, user: User, product_id: int) -> bool:
     return res.rowcount > 0
 
 
+# ---------------------------------------------------------------------------- корзина и настройки
+
+def basket_items(session: Session, user_id: int) -> list[dict]:
+    """Корзина в порядке добавления — в том же виде, что хранит браузер: [{id, qty}]."""
+    rows = session.execute(select(BasketItem.product_id, BasketItem.qty).where(BasketItem.user_id == user_id)
+                           .order_by(BasketItem.added_at, BasketItem.id))
+    return [{"id": pid, "qty": qty} for pid, qty in rows]
+
+
+def change_basket(session: Session, user: User, changes: list[tuple[int, int]]) -> None:
+    """Правки с устройства: новое количество товара (0 — убрать из корзины). Количество задаётся
+    целиком, а не прибавляется, поэтому повторная отправка тех же правок ничего не удваивает.
+    Несуществующие товары и всё сверх BASKET_MAX позиций пропускаются."""
+    rows = {b.product_id: b for b in session.scalars(select(BasketItem).where(BasketItem.user_id == user.id))}
+    clamp = lambda q: max(0, min(BASKET_QTY_MAX, int(q)))  # noqa: E731
+    # сначала считаем итоговую корзину, потом одним проходом приводим к ней базу
+    want = {pid: b.qty for pid, b in rows.items()}
+    for pid, qty in changes:
+        want.pop(pid, None)
+        if clamp(qty) > 0:
+            want[pid] = clamp(qty)
+    new_ids = [pid for pid in want if pid not in rows]
+    known = set(session.scalars(select(Product.id).where(Product.id.in_(new_ids)))) if new_ids else set()
+    room = BASKET_MAX - sum(1 for pid in want if pid in rows)
+    now = utcnow()
+    for pid, b in rows.items():
+        if pid not in want:
+            session.delete(b)
+        elif b.qty != want[pid]:
+            b.qty = want[pid]
+    for pid in new_ids:
+        if pid in known and room > 0:
+            session.add(BasketItem(user_id=user.id, product_id=pid, qty=want[pid], added_at=now))
+            room -= 1
+
+
+def load_prefs(user: User) -> dict | None:
+    """Настройки из аккаунта; None — ещё ни разу не сохранялись (тогда сайт берёт их с устройства)."""
+    try:
+        data = json.loads(user.prefs) if user.prefs else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def save_prefs(user: User, prefs: dict) -> None:
+    user.prefs = json.dumps(prefs, ensure_ascii=False)
+
+
 # ---------------------------------------------------------------------------- журнал действий
 
 EVENT_KINDS = {"view", "store_click", "search", "fav_add", "fav_remove"}
@@ -192,10 +244,10 @@ def prune_events(session: Session, now: datetime | None = None) -> int:
 
 
 def delete_account(session: Session, user: User) -> None:
-    """Удаляет аккаунт и всё, что с ним связано (сессии, избранное, уведомления, журнал)."""
+    """Удаляет аккаунт и всё, что с ним связано (сессии, избранное, корзина, уведомления, журнал)."""
     from ..models import Notification
 
-    for model in (UserSession, Favorite, Notification, UserEvent):
+    for model in (UserSession, Favorite, BasketItem, Notification, UserEvent):
         session.execute(delete(model).where(model.user_id == user.id))
     session.delete(user)
 

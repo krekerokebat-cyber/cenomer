@@ -1,5 +1,5 @@
-"""API аккаунтов посетителей: регистрация (необязательная), вход, избранное, уведомления,
-журнал действий, персональные рекомендации и личный индекс инфляции."""
+"""API аккаунтов посетителей: регистрация (необязательная), вход, избранное, корзина и настройки
+на всех устройствах, уведомления, журнал действий, персональные рекомендации и личный индекс инфляции."""
 from __future__ import annotations
 
 import threading
@@ -17,7 +17,7 @@ from ..services import inflation, recommend, users
 from ..services.logs import log_event
 from ..timeutil import iso, utcnow
 from . import auth
-from .public import _cards, _visible
+from .public import SORTS, _cards, _visible
 from .serializers import Ctx
 
 router = APIRouter(prefix="/api")
@@ -87,7 +87,8 @@ def _me(session: Session, user: User | None) -> dict:
     unread = session.scalar(select(func.count()).select_from(Notification)
                             .where(Notification.user_id == user.id, Notification.read_at.is_(None))) or 0
     return {"user": {"id": user.id, "email": user.email, "created_at": iso(user.created_at)},
-            "favorites": users.favorite_ids(session, user.id), "unread": unread}
+            "favorites": users.favorite_ids(session, user.id), "unread": unread,
+            "basket": users.basket_items(session, user.id), "prefs": users.load_prefs(user)}
 
 
 # ------------------------------------------------------------------ вход и регистрация
@@ -215,6 +216,46 @@ def remove_favorite(product_id: int, session: Session = Depends(get_session), us
         users.log_user_event(session, user, "fav_remove", product_id=product_id)
     session.commit()
     return {"ok": True, "favorites": users.favorite_ids(session, user.id)}
+
+
+# ------------------------------------------------------------------ корзина и настройки на всех устройствах
+
+class BasketLine(BaseModel):
+    id: int = Field(..., ge=1)
+    qty: int = Field(..., ge=0, le=999)
+
+
+class BasketIn(BaseModel):
+    changes: list[BasketLine] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/me/basket")
+def basket_sync(body: BasketIn, session: Session = Depends(get_session), user: User = Depends(require_user)):
+    """Правки корзины с устройства: [{id, qty}], qty 0 — убрать. Корзину, собранную до входа,
+    сайт присылает так же (у совпадающих товаров — большее количество).
+    Отвечает итоговой корзиной — её показывают все устройства этого аккаунта."""
+    users.change_basket(session, user, [(x.id, x.qty) for x in body.changes])
+    session.commit()
+    return {"basket": users.basket_items(session, user.id)}
+
+
+class PrefsIn(BaseModel):
+    stores: list[str] | None = Field(None, max_length=50)
+    inStock: bool = False
+    sort: str = Field("relevance", max_length=20)
+
+
+@router.put("/me/prefs")
+def prefs_save(body: PrefsIn, session: Session = Depends(get_session), user: User = Depends(require_user)):
+    """Настройки, общие для всех устройств: «Мои магазины», «Только в наличии», сортировка.
+    Тема, размер шрифта, анимация и вид каталога остаются на каждом устройстве своими."""
+    if body.sort not in SORTS:
+        raise HTTPException(422, "Неизвестная сортировка")
+    codes = set(session.scalars(select(Store.code)))
+    stores = [c for c in dict.fromkeys(body.stores or []) if c in codes] or None
+    users.save_prefs(user, {"stores": stores, "inStock": body.inStock, "sort": body.sort})
+    session.commit()
+    return {"prefs": users.load_prefs(user)}
 
 
 # ------------------------------------------------------------------ уведомления

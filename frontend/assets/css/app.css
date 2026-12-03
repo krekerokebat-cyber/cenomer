@@ -918,8 +918,14 @@ dl.kv--tight dd { text-align: right; font-weight: 600; }
 @media (max-width: 680px) {
   .header .nav { display: none; }
   .header__inner { flex-wrap: nowrap; height: 56px; padding-top: 0; padding-bottom: 0; }
-  .hacc__settings { display: none; }
   body { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
+  /* Вкладки кабинета — «таблетками» в несколько строк: все разделы видны сразу, листать вбок не нужно */
+  .acc-tabs { flex-wrap: wrap; gap: 6px; overflow: visible; border-bottom: 0; margin-bottom: 18px; }
+  .acc-tabs a {
+    padding: 0 13px; height: 36px; border: 1px solid var(--border); border-radius: 999px; margin-bottom: 0;
+    background: var(--surface-1); font-size: calc(13.5px * var(--fz));
+  }
+  .acc-tabs a.is-active { color: var(--text); border-color: var(--accent-line); background: var(--accent-soft); }
   .toasts { bottom: calc(74px + env(safe-area-inset-bottom)); }
   .tabbar {
     display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px;
@@ -957,6 +963,11 @@ dl.kv--tight dd { text-align: right; font-weight: 600; }
   .more__text b { font-weight: 600; font-size: calc(15px * var(--fz)); }
   .more__text small { color: var(--text-3); font-size: calc(12.5px * var(--fz)); }
   .theme-pick { gap: 8px; }
+}
+/* Узкий телефон: в шапке остаются значок логотипа, поиск и кнопки (настройки, уведомления, кабинет) */
+@media (max-width: 420px) {
+  .logo .word { display: none; }
+  .header__inner { column-gap: 10px; }
   .theme-opt__prev { height: 52px; }
   .theme-opt__name { font-size: calc(12.5px * var(--fz)); }
 }
@@ -975,6 +986,11 @@ dl.kv--tight dd { text-align: right; font-weight: 600; }
 .pref-stores .check { border: 1px solid var(--border); padding: 10px 12px; }
 .pref-stores .check small { margin-left: auto; }
 .pref-hint { margin: 10px 0 0; font-size: calc(12.5px * var(--fz)); }
+/* где хранится блок: «только на этом устройстве» или «в аккаунте» */
+.pref-scope { margin: 4px 0 0; color: var(--text-3); font-size: calc(12.5px * var(--fz)); }
+.pref-scope.is-synced { color: var(--ok); }
+.pref-scope + .muted { margin-top: 8px; }
+.linklike { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-text); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .pref-hint.is-warn { color: var(--warn); }
 .seg--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .seg--2 button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; }

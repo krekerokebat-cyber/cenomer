@@ -309,6 +309,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    # настройки сайта, общие для всех устройств (JSON: мои магазины, только в наличии, сортировка)
+    prefs: Mapped[str | None] = mapped_column(Text)
 
 
 class UserSession(Base):
@@ -336,6 +338,20 @@ class Favorite(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     price_at_add: Mapped[float | None] = mapped_column(Float)
     was_available: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class BasketItem(Base):
+    """Товар в корзине пользователя с аккаунтом: одна корзина на всех его устройствах.
+    Без аккаунта корзина хранится только в браузере."""
+
+    __tablename__ = "basket_items"
+    __table_args__ = (UniqueConstraint("user_id", "product_id", name="uq_basket_item"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"))
+    qty: Mapped[int] = mapped_column(Integer, default=1)
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Notification(Base):

@@ -1,5 +1,6 @@
 // Настройки сайта: тема оформления, удобство чтения, «Мои магазины» и вид каталога.
-// Настройки хранятся в браузере (localStorage) и работают без аккаунта.
+// Настройки хранятся в браузере (localStorage) и работают без аккаунта. У вошедшего пользователя
+// «Мои магазины», «Только в наличии» и сортировка сохраняются ещё и в аккаунте (sync.js).
 // Тема, крупный шрифт и «меньше анимации» применяются ещё до загрузки стилей — коротким
 // скриптом в <head> index.html, который читает те же ключи: так страница не мигает.
 import { esc, icons, auth, num } from './lib.js';
@@ -104,7 +105,7 @@ export function appearancePanelHTML({ moreLink = false } = {}) {
   return `
     <section class="card panel acc-panel" id="appearance">
       <h2 class="panel__title">Оформление</h2>
-      <p class="muted">Тема сохраняется в этом браузере и действует сразу, без перезагрузки.</p>
+      <p class="muted">Тема своя на каждом устройстве и действует сразу, без перезагрузки.</p>
       <fieldset class="theme-pick">
         <legend class="sr-only">Тема оформления</legend>
         ${THEMES.map(([k, l]) => `
@@ -144,10 +145,19 @@ function toggleRow(key, title, hint, checked) {
       <input type="checkbox" data-pref="${key}" ${checked ? 'checked' : ''}></label>`;
 }
 
+// Где хранится блок настроек: только на этом устройстве или ещё и в аккаунте
+function scopeNoteHTML(kind) {
+  if (kind === 'device') return '<p class="pref-scope">Только на этом устройстве</p>';
+  return auth.user
+    ? '<p class="pref-scope is-synced">Сохраняется в аккаунте — одинаково на всех ваших устройствах</p>'
+    : '<p class="pref-scope">В этом браузере. <button class="linklike" type="button" data-auth="login">Войдите</button>, чтобы было одинаково на телефоне и компьютере</p>';
+}
+
 function readingPanelHTML(p) {
   return `
     <section class="card panel acc-panel" id="reading">
       <h2 class="panel__title">Удобство чтения</h2>
+      ${scopeNoteHTML('device')}
       <div class="pref-list">
         ${toggleRow('fontLarge', 'Крупный шрифт', 'Текст на всех страницах сайта примерно на 15% крупнее.', p.fontLarge)}
         ${toggleRow('lessMotion', 'Меньше анимации', 'Без плавных появлений, сдвигов и прокрутки. Если уменьшение движения включено в настройках телефона или компьютера, сайт учитывает его и без этого переключателя.', p.lessMotion)}
@@ -170,6 +180,7 @@ function storesPanelHTML(stores, p) {
   return `
     <section class="card panel acc-panel" id="stores">
       <h2 class="panel__title">Мои магазины</h2>
+      <div data-scope-note>${scopeNoteHTML('account')}</div>
       <p class="muted">Каталог, сравнение, подборки на главной и корзина учитывают только отмеченные магазины: цены остальных скрываются, а товары, которые есть только в них, не показываются. На странице товара по-прежнему видны цены всех магазинов.</p>
       <div class="pref-stores">${stores.map((s) => `
         <label class="check"><input type="checkbox" data-pref="store" value="${esc(s.code)}" ${!codes || codes.includes(s.code) ? 'checked' : ''}>
@@ -183,12 +194,13 @@ function catalogPanelHTML(p) {
   return `
     <section class="card panel acc-panel" id="catalog-prefs">
       <h2 class="panel__title">Каталог</h2>
+      <div data-scope-note>${scopeNoteHTML('account')}</div>
       <div class="pref-list">
         ${toggleRow('inStock', 'Только в наличии', 'Скрывать товары, которых сейчас нет в наличии ни в одном из ваших магазинов. В каталоге это можно временно выключить в фильтрах.', p.inStock)}
         <label class="pref pref--field"><span class="pref__text"><b>Сортировка по умолчанию</b>
           <small>Как упорядочен каталог, если не выбрать другую сортировку. Результаты поиска по-прежнему сначала показывают самые подходящие товары.</small></span>
           <select class="select" data-pref="sort">${Object.entries(SORT_LABELS).map(([k, l]) => `<option value="${k}" ${p.sort === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-        <div class="pref pref--field"><span class="pref__text"><b>Вид каталога</b><small>Сеткой — больше товаров на экране, списком — крупнее названия и цены.</small></span>
+        <div class="pref pref--field"><span class="pref__text"><b>Вид каталога</b><small>Сеткой — больше товаров на экране, списком — крупнее названия и цены. Свой на каждом устройстве.</small></span>
           <div class="seg seg--2" role="group" aria-label="Вид каталога">${VIEWS.map(([k, l]) => `
             <button type="button" data-view="${k}" class="${p.view === k ? 'is-active' : ''}" aria-pressed="${p.view === k}">${icons[k]}${esc(l)}</button>`).join('')}</div></div>
       </div>
@@ -267,7 +279,7 @@ export async function viewSettings(ctx) {
   ctx.app.innerHTML = `
     <div class="page"><div class="container settings">
       <div class="results__head"><div><h1 class="results__title">Настройки</h1>
-        <div class="results__count">Действуют в этом браузере и сохраняются сразу</div></div></div>
+        <div class="results__count">Сохраняются сразу</div></div></div>
       ${appearancePanelHTML()}
       ${readingPanelHTML(p)}
       ${stores.length ? storesPanelHTML(stores, p) : ''}
@@ -285,10 +297,11 @@ export async function viewSettings(ctx) {
     const target = document.getElementById(location.hash.slice(1));
     if (target) target.scrollIntoView({ block: 'start' });
   }
-  // вход или выход (в том числе в другой вкладке) — обновить только блок «Аккаунт»
+  // вход или выход (в том числе в другой вкладке) — обновить блок «Аккаунт» и пометки «где хранится»
   const onAuth = () => {
     const box = document.getElementById('settings-account');
     if (box) box.innerHTML = accountBlockHTML();
+    ctx.app.querySelectorAll('[data-scope-note]').forEach((el) => { el.innerHTML = scopeNoteHTML('account'); });
   };
   window.addEventListener('auth-change', onAuth);
   ctx.state.cleanup.push(() => window.removeEventListener('auth-change', onAuth));

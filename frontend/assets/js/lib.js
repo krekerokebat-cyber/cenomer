@@ -70,9 +70,11 @@ export function relTime(s) {
   return dateTime(s);
 }
 
-// ------------------------------------------------------------------ корзина (хранится в браузере)
+// ------------------------------------------------------------------ корзина
+// Хранится в браузере; у вошедшего пользователя она ещё и копия корзины в аккаунте —
+// сверкой с сервером занимается sync.js.
 const BASKET_KEY = 'cenomer.basket.v1';
-const BASKET_MAX = 100;
+export const BASKET_MAX = 100;
 
 export function getBasket() {
   try {
@@ -108,11 +110,14 @@ export const basketCount = () => getBasket().length;
 // Состояние входа: пользователь, id товаров в избранном, число непрочитанных уведомлений.
 export const auth = { user: null, favorites: new Set(), unread: 0, loaded: false };
 
-export function applyAuth(res) {
+// fresh — ответ сервера (вход, выход, /api/auth/me). false — сервер недоступен: тогда корзину
+// и настройки в браузере не трогаем, иначе сбой сети выглядел бы как выход из аккаунта.
+export function applyAuth(res, { fresh = true } = {}) {
   auth.user = (res && res.user) || null;
   auth.favorites = new Set((res && res.favorites) || []);
   auth.unread = (res && res.unread) || 0;
   auth.loaded = true;
+  if (fresh) window.dispatchEvent(new CustomEvent('auth-data', { detail: res && res.user ? res : { user: null } }));
   window.dispatchEvent(new CustomEvent('auth-change'));
   // события, случившиеся до ответа /api/auth/me (например, просмотр товара при открытии страницы)
   const queued = trackQueue.splice(0);
@@ -120,7 +125,7 @@ export function applyAuth(res) {
 }
 
 export async function loadAuth() {
-  try { applyAuth(await api('/api/auth/me')); } catch { if (!auth.loaded) applyAuth(null); }
+  try { applyAuth(await api('/api/auth/me')); } catch { if (!auth.loaded) applyAuth(null, { fresh: false }); }
 }
 
 // Клики и просмотры записываются только для вошедших пользователей (для рекомендаций)
@@ -208,7 +213,8 @@ export const icons = {
   more: '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4.5" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="15.5" cy="10" r="1.7"/></svg>',
   archive: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8M8 11h4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chart: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 16.5h14M5.5 13V9.5M10 13V5M14.5 13V8" stroke-linecap="round"/></svg>',
-  settings: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h8M15 6h2M3 14h2M9 14h8" stroke-linecap="round"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg>',
+  // шестерёнка: на телефоне её узнают сразу (значок «ползунки» путали с фильтрами)
+  settings: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M15.7 8.2L17.9 8.6L17.9 11.4L15.7 11.8L15.3 12.8L16.5 14.6L14.6 16.5L12.8 15.3L11.8 15.7L11.4 17.9L8.6 17.9L8.2 15.7L7.2 15.3L5.4 16.5L3.5 14.6L4.7 12.8L4.3 11.8L2.1 11.4L2.1 8.6L4.3 8.2L4.7 7.2L3.5 5.4L5.4 3.5L7.2 4.7L8.2 4.3L8.6 2.1L11.4 2.1L11.8 4.3L12.8 4.7L14.6 3.5L16.5 5.4L15.3 7.2Z"/><circle cx="10" cy="10" r="2.5"/></svg>',
 };
 
 // ------------------------------------------------------------------ проверка скидки: тексты

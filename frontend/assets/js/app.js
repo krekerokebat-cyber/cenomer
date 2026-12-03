@@ -9,6 +9,7 @@ import { viewBasket } from './basket.js';
 import { viewAccount, renderHeaderAccount, syncFavButtons } from './account.js';
 import { viewPromos } from './promos.js';
 import { viewSettings, applyTheme, applyAccess, prefs, setPrefs, scopeCodes, scopeParam, SORT_LABELS } from './settings.js';
+import './sync.js';  // корзина и настройки в аккаунте — до первого ответа /api/auth/me
 
 const app = document.getElementById('app');
 const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null, closeMore: null };

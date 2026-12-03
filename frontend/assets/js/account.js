@@ -6,6 +6,7 @@ import {
 } from './lib.js';
 import { renderLineChart } from './linechart.js';
 import { appearancePanelHTML, bindAppearance } from './settings.js';
+import { flushSync, keepBasketAsGuest } from './sync.js';
 
 const TABS = [
   ['favorites', 'Избранное'],
@@ -37,7 +38,7 @@ export function toast(text, kind = '') {
 export function renderHeaderAccount() {
   const box = document.getElementById('header-account');
   if (!box) return;
-  // «Настройки» (тема) доступны всем; на телефоне они в меню «Ещё», а значок в шапке скрыт
+  // «Настройки» доступны всем — значком в шапке на любой ширине (на телефоне ещё и в меню «Ещё»)
   const onSettings = location.pathname === '/settings';
   const gear = `<a class="hacc__icon hacc__settings ${onSettings ? 'is-active' : ''}" href="/settings" data-link data-nav="settings"
       title="Настройки" aria-label="Настройки" ${onSettings ? 'aria-current="page"' : ''}>${icons.settings}</a>`;
@@ -92,9 +93,10 @@ export function openAuth({ mode = 'login', reason = '', then = null } = {}) {
         <button class="btn btn--primary btn--lg form__submit" type="submit"></button>
       </form>
       <p class="modal__note">Регистрация необязательна: каталог, сравнение цен и корзина работают без неё.
-        Аккаунт нужен для избранного, уведомлений о появлении товара и личных подборок. Храним адрес почты,
-        избранное и ваши действия на сайте (просмотренные товары, переходы в магазины, поисковые запросы) —
-        только для подборок. Удалить аккаунт со всеми данными можно в настройках кабинета.</p>
+        Аккаунт нужен для избранного, уведомлений о появлении товара, личных подборок и чтобы корзина
+        и настройки были одинаковыми на телефоне и компьютере. Храним адрес почты, избранное, корзину,
+        настройки и ваши действия на сайте (просмотренные товары, переходы в магазины, поисковые запросы) —
+        действия только для подборок. Удалить аккаунт со всеми данными можно в настройках кабинета.</p>
     </div>`;
   document.body.appendChild(wrap);
   document.body.classList.add('has-modal');
@@ -461,12 +463,12 @@ function tabSettings(ctx, body) {
       </section>
       <section class="card panel acc-panel">
         <h2 class="panel__title">Какие данные хранятся</h2>
-        <p class="muted">Адрес почты и хеш пароля (сам пароль не хранится), список избранного, уведомления и журнал действий на сайте: просмотренные товары, переходы в магазины и поисковые запросы. Журнал нужен для подборок «Для вас» и хранится не дольше года. Без входа в аккаунт действия не записываются.</p>
+        <p class="muted">Адрес почты и хеш пароля (сам пароль не хранится), избранное, корзина, настройки «Мои магазины», «Только в наличии» и сортировка (чтобы они были одинаковыми на всех ваших устройствах), уведомления и журнал действий на сайте: просмотренные товары, переходы в магазины и поисковые запросы. Журнал нужен для подборок «Для вас» и хранится не дольше года. Без входа в аккаунт действия не записываются.</p>
       </section>
     </div>
     <section class="card panel acc-panel acc-danger">
       <h2 class="panel__title">Удалить аккаунт</h2>
-      <p class="muted">Будут удалены адрес почты, избранное, уведомления и журнал действий. Восстановить их будет нельзя.</p>
+      <p class="muted">Будут удалены адрес почты, избранное, корзина и настройки в аккаунте, уведомления и журнал действий. Восстановить их будет нельзя. Корзина останется только в этом браузере.</p>
       <form class="form form--row" id="del-form" novalidate>
         <label class="field"><span class="field__label">Пароль для подтверждения</span>
           <input class="input" type="password" name="password" autocomplete="current-password" maxlength="200" required></label>
@@ -479,10 +481,13 @@ function tabSettings(ctx, body) {
   body.querySelector('#logout').addEventListener('click', async (e) => {
     e.target.disabled = true;
     try {
+      await flushSync();  // правки корзины и настроек — в аккаунт до выхода
       await api('/api/auth/logout', { method: 'POST' });
-      applyAuth(null);
-      toast('Вы вышли из аккаунта');
+      // сначала уходим из кабинета: иначе он и главная перерисовывались бы одновременно
+      // (заголовок вкладки оставался «Личный кабинет»)
       ctx.navigate('/');
+      applyAuth(null);
+      toast('Вы вышли. Корзина и избранное сохранены в аккаунте');
     } catch (ex) { e.target.disabled = false; toast(ex.message, 'err'); }
   });
   const form = body.querySelector('#del-form');
@@ -496,9 +501,10 @@ function tabSettings(ctx, body) {
     btn.disabled = true;
     try {
       await api('/api/auth/delete', { method: 'POST', body: { password: pw } });
+      keepBasketAsGuest();  // корзина остаётся в этом браузере, но уже без аккаунта
+      ctx.navigate('/');
       applyAuth(null);
       toast('Аккаунт удалён');
-      ctx.navigate('/');
     } catch (ex) {
       btn.disabled = false;
       err.textContent = ex.message;
