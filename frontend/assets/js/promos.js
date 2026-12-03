@@ -58,7 +58,7 @@ function archiveRow(it) {
 }
 
 export async function viewPromos(ctx) {
-  document.title = 'Архив акций — Ценомер';
+  document.title = 'Архив акций — TomenBaga';
   const meta = await ctx.getMeta();
   const stores = kindStores(meta.stores, 'grocery');  // архив акций — только продуктовые магазины
   const qs = new URLSearchParams(location.search);

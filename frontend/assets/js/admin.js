@@ -1,4 +1,4 @@
-// Ценомер — административная панель.
+// TomenBaga — административная панель.
 import { api, esc, money, num, dateTime, relTime, plural, debounce, icons, parseISO, fmtDate } from './lib.js';
 
 const root = document.getElementById('root');
@@ -18,7 +18,8 @@ const STATUS = { success: 'Успешно', partial: 'Частично', failed:
 const statusBadge = (s) => `<span class="status status--${esc(s || 'none')}">${esc(STATUS[s] || 'Нет данных')}</span>`;
 const TRIGGER = { manual: 'вручную', schedule: 'по расписанию' };
 const LEVEL = { error: 'ошибка', warning: 'предупр.', info: 'инфо' };
-const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель', users: 'Пользователи' };
+const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', carefood: 'Carefood', galmart: 'Galmart',
+  technodom: 'Технодом', sulpak: 'Sulpak', whitewind: 'Белый Ветер', evrika: 'Evrika', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель', users: 'Пользователи' };
 
 function duration(s) {
   if (s == null) return '—';
@@ -68,7 +69,7 @@ async function boot() {
   }
   if (!me.configured) {
     root.innerHTML = `<div class="login"><div class="login__card">
-      <a class="logo" href="/"><span class="logo__mark">${icons.logo}</span><span class="word">Ценомер</span></a>
+      <a class="logo" href="/"><span class="logo__mark">${icons.logo}</span><span class="word">TomenBaga</span></a>
       <h1>Панель не настроена</h1>
       <p>Задайте переменную ADMIN_PASSWORD в файле .env и перезапустите сервер. Без пароля панель управления отключена.</p></div></div>`;
     return;
@@ -81,7 +82,7 @@ function showLogin(message = '') {
   setTimer(null);
   root.innerHTML = `
     <div class="login"><form class="login__card" id="login-form">
-      <a class="logo" href="/"><span class="logo__mark">${icons.logo}</span><span class="word">Ценомер</span></a>
+      <a class="logo" href="/"><span class="logo__mark">${icons.logo}</span><span class="word">TomenBaga</span></a>
       <h1>Вход в панель управления</h1>
       <p>Доступ только для администратора.</p>
       <input class="input" type="password" name="password" placeholder="Пароль" autocomplete="current-password" required autofocus>
@@ -122,7 +123,7 @@ function mountShell() {
   root.innerHTML = `
     <div class="admin">
       <aside class="side">
-        <a class="logo" href="/"><span class="logo__mark">${icons.logo}</span><span class="word">Ценомер</span></a>
+        <a class="logo" href="/"><span class="logo__mark">${icons.logo}</span><span class="word">TomenBaga</span></a>
         <div class="side__label">Управление</div>
         ${Object.entries(VIEWS).map(([k, [label]]) => `<a class="nav-item" href="#${k}" data-view="${k}"><span>${label}</span><small id="nav-${k}"></small></a>`).join('')}
         <div class="side__foot">
@@ -150,7 +151,7 @@ function render() {
   setTimer(null);
   closeDrawer();
   state.view = view;
-  document.title = `${VIEWS[view][0]} — управление — Ценомер`;
+  document.title = `${VIEWS[view][0]} — управление — TomenBaga`;
   const box = document.getElementById('view');
   box.innerHTML = '<div class="skeleton" style="height:120px"></div>';
   VIEWS[view][1](box).catch((e) => {
@@ -224,10 +225,10 @@ async function viewOverview(box) {
       <div class="box">
         <div class="box__head"><h2 class="box__title">Парсеры</h2><a class="link-more" href="#stores">Управление ${icons.arrow}</a></div>
         <table class="table"><thead><tr><th>Магазин</th><th>Статус</th><th>Последний успех</th><th class="r">Цен</th></tr></thead><tbody>
-        ${d.stores.map((s) => `<tr><td><span class="store-tag"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>${s.kind === 'tech' ? '<span class="sub">техника</span>' : ''}${s.is_enabled ? '' : '<span class="sub">выключен</span>'}</td>
+        ${storeGroups(d.stores).map((g) => `<tr class="group-row"><th colspan="4">${g.title}</th></tr>` + g.list.map((s) => `<tr><td><span class="store-tag"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>${s.is_enabled ? '' : '<span class="sub">выключен</span>'}</td>
           <td>${statusBadge(s.current_run ? s.current_run.status : s.last_status)}</td>
           <td class="num">${s.last_success_at ? esc(dateTime(s.last_success_at)) : '—'}<span class="sub">${s.last_success_at ? esc(relTime(s.last_success_at)) : ''}</span></td>
-          <td class="r num">${num(s.offers_active)}</td></tr>`).join('')}
+          <td class="r num">${num(s.offers_active)}</td></tr>`).join('')).join('')}
         </tbody></table>
         <div class="kv" style="margin-top:16px">
           <div><span>${isExternal(d) ? 'Расписание GitHub Actions' : 'Фоновый обработчик'}</span><b style="color:${d.worker.alive ? 'var(--ok)' : 'var(--warn)'}">${d.worker.alive ? 'работает' : (isExternal(d) ? 'нет проходов' : 'не отвечает')}</b></div>
@@ -294,6 +295,27 @@ function runsChart(el, days) {
 }
 
 // ------------------------------------------------------------------ парсеры
+// Супермаркеты и магазины техники — отдельными группами (на сайте это разделы «Продукты» и «Техника»)
+const STORE_GROUPS = [
+  ['grocery', 'Супермаркеты', 'Раздел «Продукты» на сайте'],
+  ['tech', 'Магазины техники', 'Раздел «Техника» на сайте · сбор раз в сутки'],
+];
+
+function storeGroups(stores) {
+  return STORE_GROUPS
+    .map(([kind, title, sub]) => ({ kind, title, sub, list: stores.filter((s) => (s.kind || 'grocery') === kind) }))
+    .filter((g) => g.list.length);
+}
+
+function storeGroupsHTML(d) {
+  return storeGroups(d.stores).map((g) => `
+    <div class="store-group" id="group-${g.kind}">
+      <div class="store-group__head"><h2 class="store-group__title">${g.title} <span class="faint num">${g.list.length}</span></h2>
+        <span class="faint">${g.sub}</span></div>
+      ${g.list.map((s) => storeBox(s, d)).join('')}
+    </div>`).join('');
+}
+
 async function viewStores(box) {
   const d = await adminApi('/api/admin/dashboard');
   state.dash = d;
@@ -304,7 +326,7 @@ async function viewStores(box) {
       ? `Сбор запускает GitHub Actions примерно раз в ${num(d.worker.tick_minutes)} мин: магазин собирается, когда с прошлого запуска прошёл его интервал. Здесь можно запустить сбор вручную, изменить интервал или отключить магазин.`
       : 'Сбор выполняется фоновым обработчиком по расписанию. Здесь можно запустить сбор вручную, изменить интервал или отключить магазин.')}
     ${workerNotice(d)}
-    ${d.stores.map((s) => storeBox(s, d)).join('')}`;
+    <div id="store-groups">${storeGroupsHTML(d)}</div>`;
   for (const s of d.stores) bindStore(box, s, d);
   setTimer(() => { if (state.view === 'stores') refreshStores(box); }, busy ? 4000 : 20000);
 }
@@ -324,7 +346,7 @@ function storeBox(s, d) {
     <section class="box" id="store-${s.code}">
       <div class="box__head">
         <div class="store-box__head"><div class="store-box__mark" style="background:${esc(s.color)}">${esc(s.name[0])}</div>
-          <div><div class="store-box__title">${esc(s.name)}${s.kind === 'tech' ? ' <span class="badge badge--muted">техника</span>' : ''}</div><div class="faint" style="font-size:12.5px">${s.is_enabled ? `автосбор каждые ${num(s.interval_minutes)} мин` : 'автосбор выключен'}</div></div></div>
+          <div><div class="store-box__title">${esc(s.name)}</div><div class="faint" style="font-size:12.5px">${s.is_enabled ? `автосбор каждые ${num(s.interval_minutes)} мин` : 'автосбор выключен'}</div></div></div>
         ${statusBadge(run ? run.status : s.last_status)}
       </div>
       <div class="kv">
@@ -379,9 +401,11 @@ async function refreshStores(box, force = false) {
   const editing = document.activeElement && document.activeElement.matches('[data-interval]');
   if (editing && !force) return;
   const busy = d.stores.some((s) => s.current_run);
-  box.querySelectorAll('section.box').forEach((n) => n.remove());
+  const groups = box.querySelector('#store-groups');
+  if (!groups) return;
   box.querySelectorAll('.notice').forEach((n) => n.remove());
-  box.insertAdjacentHTML('beforeend', workerNotice(d) + d.stores.map((s) => storeBox(s, d)).join(''));
+  groups.insertAdjacentHTML('beforebegin', workerNotice(d));
+  groups.innerHTML = storeGroupsHTML(d);
   for (const s of d.stores) bindStore(box, s, d);
   setTimer(() => { if (state.view === 'stores') refreshStores(box); }, busy ? 4000 : 20000);
 }

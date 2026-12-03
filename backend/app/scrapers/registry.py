@@ -9,7 +9,9 @@ from ..models import Store
 from .arbuz import ArbuzScraper
 from .astore import AStoreScraper
 from .base import BaseScraper
+from .carefood import CarefoodScraper
 from .evrika import EvrikaScraper
+from .galmart import GalmartScraper
 from .magnum import MagnumScraper
 from .sulpak import SulpakScraper
 from .technodom import TechnodomScraper
@@ -19,6 +21,8 @@ SCRAPERS: dict[str, type[BaseScraper]] = {
     MagnumScraper.code: MagnumScraper,
     ArbuzScraper.code: ArbuzScraper,
     AStoreScraper.code: AStoreScraper,
+    CarefoodScraper.code: CarefoodScraper,
+    GalmartScraper.code: GalmartScraper,
     # Раздел «Техника»
     TechnodomScraper.code: TechnodomScraper,
     SulpakScraper.code: SulpakScraper,

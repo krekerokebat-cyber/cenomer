@@ -1,4 +1,4 @@
-// Ценомер — клиентское приложение (главная, каталог, карточка товара, аналитика, корзина).
+// TomenBaga — клиентское приложение (главная, каталог, карточка товара, аналитика, корзина).
 import {
   api, esc, money, pct, unitPrice, dateTime, dateShort, dateYear, relTime, plural, debounce, icons, num,
   basketQty, setBasketQty, basketCount, discountCheckInfo, auth, loadAuth, track,
@@ -19,7 +19,7 @@ const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null, closeMore: n
 
 // Разделы сайта: у каждого свой каталог, свои магазины (meta.stores[].kind) и категории (meta.categories[].segment)
 const SEGMENTS = {
-  grocery: { path: '/catalog', title: 'Продукты', catalog: 'Каталог' },
+  grocery: { path: '/catalog', title: 'Продукты', catalog: 'Продукты' },
   tech: { path: '/tech', title: 'Техника', catalog: 'Техника' },
 };
 const segCats = (meta, seg) => meta.categories.filter((c) => (c.segment || 'grocery') === seg);
@@ -79,9 +79,9 @@ function renderBasketCount() {
 }
 
 // ------------------------------------------------------------------ нижнее меню на телефоне
-// Главные разделы всегда под пальцем: Каталог, Сравнение, Скидки, Корзина; остальное — в «Ещё».
-// В технику можно перейти и из «Ещё», и переключателем «Продукты | Техника» в каталоге.
-const MORE_KEYS = ['tech', 'promos', 'analytics', 'settings', 'account'];
+// Главные разделы всегда под пальцем: Продукты и Техника (два отдельных раздела сайта), Скидки,
+// Корзина; остальное, в том числе «Сравнение», — в «Ещё».
+const MORE_KEYS = ['compare', 'promos', 'analytics', 'settings', 'account'];
 
 function moreHTML() {
   const key = navKey();
@@ -89,7 +89,7 @@ function moreHTML() {
     <a class="more__link ${key === k ? 'is-active' : ''}" href="${href}" data-link ${key === k ? 'aria-current="page"' : ''}>
       ${icon}<span class="more__text"><b>${title}</b><small>${sub}</small></span></a>`;
   const rows = [
-    link('/tech', 'tech', icons.grid, 'Техника', 'Смартфоны, ноутбуки, ТВ и бытовая техника'),
+    link('/catalog?compare=1&amp;sort=savings', 'compare', icons.scale, 'Сравнение', 'Одинаковые продукты в разных магазинах'),
     link('/promos', 'promos', icons.archive, 'Архив акций', 'Как часто магазины повторяют скидки'),
     link('/analytics', 'analytics', icons.chart, 'Аналитика', 'Кто чаще снижает цены и что дорожает'),
     auth.user
@@ -106,8 +106,8 @@ function mountTabbar() {
   bar.className = 'tabbar';
   bar.setAttribute('aria-label', 'Разделы');
   bar.innerHTML = `
-    <a class="tabbar__item" href="/catalog" data-link data-nav="catalog">${icons.grid}<span>Каталог</span></a>
-    <a class="tabbar__item" href="/catalog?compare=1&amp;sort=savings" data-link data-nav="compare">${icons.scale}<span>Сравнение</span></a>
+    <a class="tabbar__item" href="/catalog" data-link data-nav="catalog">${icons.food}<span>Продукты</span></a>
+    <a class="tabbar__item" href="/tech" data-link data-nav="tech">${icons.device}<span>Техника</span></a>
     <a class="tabbar__item" href="/catalog?sort=discount&amp;min_discount=1" data-link data-nav="discounts">${icons.percent}<span>Скидки</span></a>
     <a class="tabbar__item" href="/basket" data-link data-nav="basket">${icons.cart}<span>Корзина</span><b class="nav__count tabbar__count num" data-basket-count hidden></b></a>
     <button class="tabbar__item" type="button" id="tabbar-more" aria-expanded="false" aria-controls="more-sheet">${icons.more}<span>Ещё</span></button>`;
@@ -457,6 +457,8 @@ const STORE_DESC = {
   magnum: 'Акционные предложения с сайта magnum.kz',
   arbuz: 'Полный онлайн-каталог arbuz.kz',
   astore: 'Каталог акций a-store.kz, распознанный с картинок',
+  carefood: 'Каталог доставки carefood.kz для Алматы',
+  galmart: 'Популярные товары и акции galmart.kz',
   technodom: 'Интернет-магазин technodom.kz, цены для Алматы',
   sulpak: 'Интернет-магазин sulpak.kz, цены для Алматы',
   whitewind: 'Интернет-магазин shop.kz, цены для Алматы',
@@ -480,6 +482,26 @@ function storeCardHTML(s) {
     </div>`;
 }
 
+// Два отдельных раздела сайта — входы на главной: супермаркеты и магазины техники не смешиваются
+function segCardsHTML(meta) {
+  const card = (seg, icon, title, stores, total, note) => `
+    <a class="seg-card" href="${SEGMENTS[seg].path}" data-link>
+      <span class="seg-card__icon">${icon}</span>
+      <span class="seg-card__body">
+        <b class="seg-card__title">${title}</b>
+        <span class="seg-card__stores">${esc(listText(stores.map((s) => s.name)))}</span>
+        <span class="seg-card__count">${total ? `${num(total)} ${plural(total, 'товар', 'товара', 'товаров')}` : esc(note)}</span>
+      </span>
+      <span class="seg-card__arrow">${icons.arrow}</span>
+    </a>`;
+  const g = kindStores(meta.stores, 'grocery');
+  const t = kindStores(meta.stores, 'tech');
+  return `<div class="seg-cards">
+    ${g.length ? card('grocery', icons.food, 'Продукты · супермаркеты', g, meta.totals.products, 'Данные ещё не собраны') : ''}
+    ${t.length ? card('tech', icons.device, 'Техника · магазины техники', t, (meta.tech_totals || {}).products, 'Первые товары появятся после ближайшего сбора') : ''}
+  </div>`;
+}
+
 // Блок «Техника» на главной: магазины техники и её категории (подборки главной — только продукты)
 function homeTechHTML(meta) {
   const stores = kindStores(meta.stores, 'tech');
@@ -492,8 +514,8 @@ function homeTechHTML(meta) {
   return `
     <section class="section">
       <div class="section__head">
-        <div><h2 class="section__title">Техника</h2>
-          <p class="section__sub">Смартфоны, ноутбуки, телевизоры и бытовая техника в ${esc(listText(stores.map((s) => s.name)))}. ${esc(sub)}</p></div>
+        <div><h2 class="section__title">Техника — магазины техники</h2>
+          <p class="section__sub">Отдельный раздел: смартфоны, ноутбуки, телевизоры и бытовая техника в ${esc(listText(stores.map((s) => s.name)))}. ${esc(sub)}</p></div>
         <a class="link-more" href="/tech" data-link>Открыть раздел ${icons.arrow}</a>
       </div>
       ${cats.length ? `<div class="chips home-tech__cats">${cats.map((c) => `<a class="chip" href="/tech?category=${c.slug}" data-link>${esc(c.name)} <small class="num">${num(c.count)}</small></a>`).join('')}</div>` : ''}
@@ -502,7 +524,7 @@ function homeTechHTML(meta) {
 }
 
 async function viewHome() {
-  document.title = 'Ценомер — сравнение цен на продукты и технику в Алматы';
+  document.title = 'TomenBaga — сравнение цен на продукты и технику в Алматы';
   app.innerHTML = `<div class="page"><div class="container"><div class="hero"><div class="skeleton" style="height:320px"></div></div></div></div>`;
   const meta = await getMeta(true);
   const last = latestUpdate(meta);
@@ -518,8 +540,17 @@ async function viewHome() {
           <span class="hero__eyebrow"><i class="live-dot ${busy ? 'is-busy' : last ? '' : 'is-stale'}"></i>
             ${busy ? 'Сейчас идёт обновление цен' : last ? `Цены обновлены ${esc(relTime(last))}` : 'Данные ещё не собраны'} · ${esc(meta.city.name)}</span>
           <h1 class="hero__title">Узнайте, где <em>дешевле</em>, прежде чем идти за покупками</h1>
-          <p class="hero__lead">Сравниваем цены ${esc(storeList)}, следим за скидками и показываем, как менялась цена каждого товара.${kindStores(meta.stores, 'tech').length ? ' Технику — в отдельном <a href="/tech" data-link>разделе «Техника»</a>.' : ''}</p>
+          <p class="hero__lead">Сравниваем цены в супермаркетах и магазинах техники Алматы, следим за скидками и показываем, как менялась цена каждого товара.</p>
           <div class="hero__search" id="hero-search"></div>
+          ${segCardsHTML(meta)}
+        </section>
+
+        <section class="section section--grocery">
+          <div class="section__head">
+            <div><h2 class="section__title">Продукты — супермаркеты</h2>
+              <p class="section__sub">${esc(storeList)}: цены, скидки и сравнение одинаковых товаров.</p></div>
+            <a class="link-more" href="/catalog" data-link>Открыть раздел ${icons.arrow}</a>
+          </div>
           <div class="hero__cats">${topCats.map((c) => `<a class="chip" href="/catalog?category=${c.slug}" data-link>${esc(c.name)} <small class="num">${num(c.count)}</small></a>`).join('')}</div>
         </section>
 
@@ -537,7 +568,7 @@ async function viewHome() {
         ${dealSection('price_drops', 'Самые низкие цены', 'Товары, цена которых недавно снизилась и сейчас минимальна за всё время наблюдения', '/catalog?sort=updated')}
 
         <section class="section">
-          <div class="section__head"><div><h2 class="section__title">Категории</h2></div><a class="link-more" href="/catalog" data-link>Весь каталог ${icons.arrow}</a></div>
+          <div class="section__head"><div><h2 class="section__title">Категории продуктов</h2></div><a class="link-more" href="/catalog" data-link>Все продукты ${icons.arrow}</a></div>
           <div class="cats">${groceryCats.map((c) => `
             <a class="cat-tile" href="/catalog?category=${c.slug}" data-link><span>${esc(c.name)}</span><small>${num(c.count)}</small></a>`).join('')}</div>
         </section>
@@ -694,7 +725,7 @@ async function viewCatalog(seg = 'grocery') {
   else if (cat) title = cat.name;
   else if (f.compare) title = seg === 'tech' ? 'Сравнение цен на технику' : 'Сравнение цен';
   else if (f.sort === 'discount' && f.min_discount) title = seg === 'tech' ? 'Техника со скидкой' : 'Товары со скидкой';
-  document.title = `${title}${seg === 'tech' && title !== base.catalog ? ' — Техника' : ''} — Ценомер`;
+  document.title = `${title}${seg === 'tech' && title !== base.catalog ? ' — Техника' : ''} — TomenBaga`;
   const sorts = Object.entries(SORT_LABELS).filter(([k]) => seg !== 'tech' || k !== 'unit_price');  // у техники нет цены за кг
   const techNote = seg === 'tech'
     ? `<p class="seg-note faint">Цены интернет-магазинов ${esc(listText(segStores.map((s) => s.name)))} для Алматы, обновляются ${esc(everyText((segStores[0] || {}).update_interval_minutes) || 'раз в сутки')}. Одним товаром считаются только совпадающие модель, память и цвет.</p>`
@@ -889,7 +920,7 @@ async function viewProduct(id) {
   app.innerHTML = `<div class="page"><div class="container"><div class="pp"><div class="skeleton" style="aspect-ratio:1"></div><div><div class="skeleton" style="height:40px;margin-bottom:16px"></div><div class="skeleton" style="height:240px"></div></div></div></div></div>`;
   const [p, meta] = await Promise.all([api(`/api/products/${id}`), getMeta()]);
   if (p.merged_into) return navigate(`/product/${p.merged_into}`, { replace: true });
-  document.title = `${p.name} — цены в магазинах — Ценомер`;
+  document.title = `${p.name} — цены в магазинах — TomenBaga`;
   const seg = SEGMENTS[p.segment] ? p.segment : 'grocery';
   state.segment = seg;  // поиск в шапке ищет в разделе этого товара
   syncHeaderSearch();
@@ -1160,7 +1191,7 @@ async function loadSimilar(p) {
 }
 
 function viewNotFound() {
-  document.title = 'Страница не найдена — Ценомер';
+  document.title = 'Страница не найдена — TomenBaga';
   app.innerHTML = `<div class="container page"><div class="empty"><div class="empty__title">Страница не найдена</div><p>Возможно, ссылка устарела.</p><a class="btn" href="/" data-link>На главную</a></div></div>`;
 }
 

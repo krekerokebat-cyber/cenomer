@@ -303,7 +303,7 @@ function accountBlockHTML() {
 }
 
 export async function viewSettings(ctx) {
-  document.title = 'Настройки — Ценомер';
+  document.title = 'Настройки — TomenBaga';
   let stores = [];
   try { stores = (await ctx.getMeta()).stores; } catch { /* список магазинов не загрузился — блок «Мои магазины» не показываем */ }
   const p = prefs();

@@ -1,4 +1,4 @@
-/* Ценомер — административная панель. Использует токены и компоненты app.css. */
+/* TomenBaga — административная панель. Использует токены и компоненты app.css. */
 .admin { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
 .side { position: sticky; top: 0; height: 100vh; border-right: 1px solid var(--border); background: var(--bg-elev); padding: 18px 14px; display: flex; flex-direction: column; gap: 4px; }
 .side .logo { margin: 2px 8px 18px; }
@@ -42,6 +42,11 @@
 .status--running::before { animation: pulse 1.4s infinite; }
 .status--queued, .status--none { color: var(--text-2); background: var(--surface-3); }
 
+.store-group + .store-group { margin-top: 32px; }
+.store-group__head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 8px 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.store-group__title { font-size: 20px; font-weight: 700; margin: 0; }
+.store-group__head .faint { font-size: 13px; }
+.table .group-row th { padding-top: 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); text-align: left; }
 .store-box__head { display: flex; align-items: center; gap: 12px; }
 .store-box__mark { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; color: #fff; flex: none; }
 .store-box__title { font-size: 17px; font-weight: 600; }

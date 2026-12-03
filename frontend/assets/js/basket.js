@@ -4,7 +4,7 @@ import { scopeCodes, KINDS, kindStores } from './settings.js';
 
 export async function viewBasket(ctx) {
   const { app, state } = ctx;
-  document.title = 'Корзина — Ценомер';
+  document.title = 'Корзина — TomenBaga';
   const meta = await ctx.getMeta();
   // «Мои магазины» из настроек: корзина считается только по ним. Выбор свой в каждом разделе
   // (продукты, техника); в разделе без ограничения учитываются все его магазины.

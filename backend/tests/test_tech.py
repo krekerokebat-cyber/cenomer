@@ -433,7 +433,7 @@ def test_tech_matching_and_segments(db, tech_market):
 
         # аналитика и архив акций — только по продуктовым магазинам
         an = c.get("/api/analytics", params={"days": 30}).json()
-        assert {st["code"] for st in an["stores"]} <= {"magnum", "arbuz", "astore"}
+        assert {st["code"] for st in an["stores"]} <= {"magnum", "arbuz", "astore", "carefood", "galmart"}
 
 
 def test_basket_counts_stores_of_its_section(db, tech_market):
@@ -449,5 +449,5 @@ def test_basket_counts_stores_of_its_section(db, tech_market):
     # «Мои магазины» в корзине: в разделе, где ничего не выбрано, учитываются все его магазины
     ids = scope_service.store_ids_any_segment(db, "magnum")
     assert s["magnum"].id in ids and s["arbuz"].id not in ids and s["sulpak"].id in ids
-    assert scope_service.store_ids_any_segment(db, "magnum,arbuz,astore") is None
+    assert scope_service.store_ids_any_segment(db, "magnum,arbuz,astore,carefood,galmart") is None
     assert scope_service.parse(db, "magnum,technodom", "tech").codes == {"technodom"}

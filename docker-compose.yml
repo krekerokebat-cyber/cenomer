@@ -1,4 +1,4 @@
-# Ценомер: PostgreSQL + API + фоновый сбор цен + nginx.
+# TomenBaga: PostgreSQL + API + фоновый сбор цен + nginx.
 # Запуск: docker compose up -d --build   (перед этим: cp .env.example .env и заполнить)
 services:
   db:

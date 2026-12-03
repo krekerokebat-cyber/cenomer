@@ -231,7 +231,7 @@ const signed = (v, digits = 1) => (v == null ? '—' : `${v > 0 ? '+' : v < 0 ? 
 const chgCls = (v) => (v == null || Math.abs(v) < 0.05 ? '' : v < 0 ? 'is-down' : 'is-up');
 
 function guestPage(ctx) {
-  document.title = 'Личный кабинет — Ценомер';
+  document.title = 'Личный кабинет — TomenBaga';
   ctx.app.innerHTML = `
     <div class="page"><div class="container">
       <section class="guest card">
@@ -257,7 +257,7 @@ export async function viewAccount(ctx, tab) {
   if (!auth.user) return guestPage(ctx);
   if (!TABS.some(([k]) => k === tab)) tab = 'favorites';
   const label = TABS.find(([k]) => k === tab)[1];
-  document.title = `${label} — личный кабинет — Ценомер`;
+  document.title = `${label} — личный кабинет — TomenBaga`;
   ctx.app.innerHTML = `
     <div class="page"><div class="container account">
       <div class="results__head">

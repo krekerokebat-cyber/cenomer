@@ -123,7 +123,7 @@ class Settings:
 settings = Settings()
 
 # Минимальные интервалы, чтобы не перегружать магазины даже при ошибке в настройках.
-MIN_INTERVAL_MIN = {"magnum": 10, "arbuz": 30, "astore": 60,
+MIN_INTERVAL_MIN = {"magnum": 10, "arbuz": 30, "astore": 60, "carefood": 180, "galmart": 180,
                     "technodom": 360, "sulpak": 360, "whitewind": 360, "evrika": 360}
 DEFAULT_MIN_INTERVAL = 15
 # Магазин техники после неудачного сбора (например, сайт показал проверку «вы не робот»)

@@ -16,7 +16,7 @@ const STATUS = [
 
 export async function viewAnalytics(ctx) {
   const { app, state } = ctx;
-  document.title = 'Аналитика рынка — Ценомер';
+  document.title = 'Аналитика рынка — TomenBaga';
   const qs = new URLSearchParams(location.search);
   let days = Number(qs.get('days')) || 30;
   if (!PERIODS.some(([d]) => d === days)) days = 30;
