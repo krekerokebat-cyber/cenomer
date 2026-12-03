@@ -596,12 +596,192 @@ async function viewProducts(box) {
   await load();
 }
 
-// ------------------------------------------------------------------ пользователи
+// ------------------------------------------------------------------ пользователи: вместе, зарегистрированные, гости
+const USER_TABS = { all: 'Вместе', users: 'Зарегистрированные', guests: 'Гости' };
+const DEVICE = { mobile: 'Телефон', tablet: 'Планшет', desktop: 'Компьютер' };
+// Цвета серий: слоты 1 и 2 категориальной палитры (проверены на различимость при дальтонизме)
+const SIDES = [['guests', 'Гости', 'var(--series-guests)'], ['users', 'Зарегистрированные', 'var(--series-users)']];
+const hashParams = () => new URLSearchParams(location.hash.split('?')[1] || '');
+const pctOf = (a, b) => (b ? `${num(Math.round((a / b) * 100))}%` : '—');
+
 async function viewUsers(box) {
+  const tab = USER_TABS[hashParams().get('tab')] ? hashParams().get('tab') : 'all';
+  box.innerHTML = `
+    ${head('Пользователи', 'Все посетители сайта: зарегистрированные и гости без аккаунта. Гости учитываются анонимно — по случайному номеру браузера, без почты и IP.')}
+    <nav class="tabs u-tabs" aria-label="Кого показать">${Object.entries(USER_TABS).map(([k, l]) => `<a href="#users?tab=${k}" ${k === tab ? 'class="is-active" aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
+    <div id="u-body"></div>`;
+  const body = box.querySelector('#u-body');
+  if (tab === 'users') return viewRegistered(body);
+  if (tab === 'guests') return viewGuests(body);
+  return viewAudience(body);
+}
+
+// --- Вместе: гости и зарегистрированные рядом
+async function viewAudience(box) {
+  const PERIODS = [7, 30, 90];
+  let days = PERIODS.includes(Number(hashParams().get('days'))) ? Number(hashParams().get('days')) : 30;
+  box.innerHTML = `
+    <div class="filters-row">
+      <div class="tabs" id="a-days" role="group" aria-label="Период">${PERIODS.map((d) => `<button type="button" data-d="${d}">${d} дней</button>`).join('')}</div>
+      <span class="faint" id="a-since" style="font-size:13px"></span>
+    </div>
+    <div class="kpis" id="a-kpis"></div>
+    <div class="cols">
+      <div class="box"><div class="box__head"><h2 class="box__title">Кто что делает</h2></div><div class="table-wrap" id="a-table"></div><p class="faint" id="a-devices" style="font-size:12.5px;margin:12px 0 0"></p></div>
+      <div class="box"><div class="box__head"><h2 class="box__title">Посетители по дням</h2></div><div id="a-chart"></div></div>
+    </div>
+    <div class="cols">
+      <div class="box"><div class="box__head"><h2 class="box__title">Что смотрят</h2></div><div class="table-wrap" id="a-products"></div></div>
+      <div class="box"><div class="box__head"><h2 class="box__title">Что ищут</h2></div><div class="table-wrap" id="a-searches"></div></div>
+    </div>`;
+  const load = async () => {
+    box.querySelectorAll('#a-days button').forEach((b) => {
+      const on = Number(b.dataset.d) === days;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    const d = await adminApi(`/api/admin/audience?days=${days}`);
+    const m = d.metrics;
+    const both = (k) => m[k].guests + m[k].users;
+    const split = (k) => `гостей ${num(m[k].guests)} · с аккаунтом ${num(m[k].users)}`;
+    box.querySelector('#a-since').textContent = `с ${fmtDate(parseISO(d.since))} по сегодня`;
+    box.querySelector('#a-kpis').innerHTML = [
+      ['Посетителей', num(both('people')), split('people')],
+      ['Доля гостей', pctOf(m.people.guests, both('people')), 'среди посетителей за период'],
+      ['Переходов в магазины', num(both('store_click')), split('store_click')],
+      ['Регистраций', num(d.new.users), `новых гостей: ${num(d.new.guests)}`],
+    ].map(([l, v, n]) => `<div class="kpi"><div class="kpi__label">${l}</div><div class="kpi__value">${v}</div><div class="kpi__note">${n}</div></div>`).join('');
+    const rows = [['people', 'Посетителей'], ['visit', 'Заходов на сайт'], ['view', 'Просмотров карточек'],
+      ['store_click', 'Переходов в магазины'], ['search', 'Поисков'], ['basket_add', 'Добавлений в корзину']];
+    box.querySelector('#a-table').innerHTML = `<table class="table"><thead><tr><th></th><th class="r">Гости</th><th class="r">Зарегистрированные</th><th class="r">Всего</th></tr></thead><tbody>
+      ${rows.map(([k, l]) => `<tr><td>${l}</td><td class="r num">${num(m[k].guests)}</td><td class="r num">${num(m[k].users)}</td><td class="r num"><b>${num(both(k))}</b></td></tr>`).join('')}
+      <tr><td>Новых</td><td class="r num">${num(d.new.guests)}<span class="sub">впервые</span></td><td class="r num">${num(d.new.users)}<span class="sub">регистраций</span></td><td class="r num"><b>${num(d.new.guests + d.new.users)}</b></td></tr>
+    </tbody></table>`;
+    const dv = d.guest_devices;
+    const dvTotal = Object.values(dv).reduce((a, b) => a + b, 0);
+    box.querySelector('#a-devices').textContent = dvTotal
+      ? `Гости по устройствам: ${Object.entries(DEVICE).map(([k, l]) => `${l.toLowerCase()} ${num(dv[k])} (${pctOf(dv[k], dvTotal)})`).join(' · ')}.`
+      : '';
+    audienceChart(box.querySelector('#a-chart'), d.by_day);
+    const cell = (p, k) => `${num(p.guests[k] + p.users[k])}<span class="sub">${num(p.guests[k])} / ${num(p.users[k])}</span>`;
+    box.querySelector('#a-products').innerHTML = d.top_products.length
+      ? `<table class="table"><thead><tr><th>Товар</th><th class="r">Просмотров</th><th class="r">Переходов</th><th class="r">В корзину</th></tr></thead><tbody>
+          ${d.top_products.map((p) => `<tr><td class="wrap"><a href="/product/${p.product_id}" target="_blank" rel="noopener">${esc(p.name || `товар #${p.product_id}`)}</a></td>
+            <td class="r num">${cell(p, 'views')}</td><td class="r num">${cell(p, 'clicks')}</td><td class="r num">${cell(p, 'basket')}</td></tr>`).join('')}
+        </tbody></table><p class="faint" style="font-size:12.5px;margin:10px 0 0">Под числом: гости / зарегистрированные.</p>`
+      : '<div class="empty"><p>За период никто не открывал карточки товаров.</p></div>';
+    box.querySelector('#a-searches').innerHTML = d.top_searches.length
+      ? `<table class="table"><thead><tr><th>Запрос</th><th class="r">Гости</th><th class="r">Зарегистрированные</th><th class="r">Всего</th></tr></thead><tbody>
+          ${d.top_searches.map((s) => `<tr><td class="wrap">${esc(s.query)}</td><td class="r num">${num(s.guests)}</td><td class="r num">${num(s.users)}</td><td class="r num"><b>${num(s.guests + s.users)}</b></td></tr>`).join('')}
+        </tbody></table>`
+      : '<div class="empty"><p>За период ничего не искали.</p></div>';
+  };
+  box.querySelector('#a-days').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-d]');
+    if (!b || Number(b.dataset.d) === days) return;
+    days = Number(b.dataset.d);
+    history.replaceState(null, '', `#users?tab=all&days=${days}`);
+    load().catch((ex) => toast(ex.message, true));
+  });
+  await load();
+}
+
+// Уникальные посетители по дням: гости и зарегистрированные стопкой, подсказка с числами при наведении.
+function audienceChart(el, days) {
+  const totals = days.map((d) => d.guests + d.users);
+  const max = Math.max(1, ...totals);
+  const W = 560; const H = 200; const M = { l: 28, r: 6, t: 8, b: 24 };
+  const iw = W - M.l - M.r; const ih = H - M.t - M.b;
+  const bw = iw / days.length;
+  const step = max <= 5 ? 1 : Math.ceil(max / 4);
+  const top = Math.ceil(max / step) * step;
+  const y = (v) => M.t + ih - (v / top) * ih;
+  const every = Math.ceil(days.length / 7);
+  let svg = '';
+  for (let v = 0; v <= top; v += step) svg += `<line class="grid-line" x1="${M.l}" x2="${W - M.r}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${M.l - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  days.forEach((d, i) => {
+    let acc = 0;
+    const x = M.l + i * bw + bw * 0.15;
+    const w = Math.max(1, bw * 0.7);
+    for (const [k, , color] of SIDES) {
+      if (!d[k]) continue;
+      const y0 = y(acc); const y1 = y(acc + d[k]);
+      svg += `<rect x="${x}" y="${y1 + 1}" width="${w}" height="${Math.max(0, y0 - y1 - 2)}" rx="${Math.min(3, w / 3)}" fill="${color}"/>`;
+      acc += d[k];
+    }
+    if ((days.length - 1 - i) % every === 0) svg += `<text class="tick" x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${esc(fmtDate(parseISO(d.date)))}</text>`;
+    svg += `<rect class="hit" data-i="${i}" x="${M.l + i * bw}" y="${M.t}" width="${bw}" height="${ih}"/>`;
+  });
+  const sum = (k) => days.reduce((a, d) => a + d[k], 0);
+  el.innerHTML = `<div class="bars-legend">${SIDES.map(([, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>
+    <div class="bars"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Уникальные посетители по дням: гостей в сумме за дни ${sum('guests')}, зарегистрированных ${sum('users')}">${svg}</svg><div class="chart-tip"></div></div>
+    <p class="faint" style="font-size:12.5px;margin:8px 0 0">Посетитель считается один раз в день, сколько бы действий ни сделал.</p>`;
+  const tip = el.querySelector('.chart-tip');
+  const wrap = el.querySelector('.bars');
+  el.querySelectorAll('rect.hit').forEach((r) => {
+    r.addEventListener('mouseenter', () => {
+      const d = days[Number(r.dataset.i)];
+      tip.innerHTML = `<div class="chart-tip__date">${esc(fmtDate(parseISO(d.date)))}</div>${SIDES.map(([k, l, c]) => `<div class="chart-tip__row"><span><i class="tip-dot" style="background:${c}"></i>${l}</span><b>${num(d[k])}</b></div>`).join('')}<div class="chart-tip__row"><span>Всего</span><b>${num(d.guests + d.users)}</b></div>`;
+      tip.classList.add('is-visible');
+      const rect = wrap.getBoundingClientRect();
+      const rr = r.getBoundingClientRect();
+      let left = rr.left - rect.left + rr.width + 6;
+      if (left + tip.offsetWidth > rect.width) left = rr.left - rect.left - tip.offsetWidth - 6;
+      tip.style.left = `${Math.max(0, left)}px`;
+      tip.style.top = '4px';
+    });
+    r.addEventListener('mouseleave', () => tip.classList.remove('is-visible'));
+  });
+}
+
+// --- Гости без аккаунта
+async function viewGuests(box) {
+  const f = { device: '', page: 1 };
+  const PAGE = 30;
+  box.innerHTML = `
+    <div class="kpis" id="g-kpis" style="margin-bottom:16px"></div>
+    <div class="box">
+      <div class="box__head"><h2 class="box__title">Гости</h2><span class="faint" style="font-size:12.5px">Действия — за последние 30 дней</span></div>
+      <div class="filters-row" style="margin-bottom:10px"><select class="select" id="g-device" aria-label="Устройство"><option value="">Все устройства</option>${Object.entries(DEVICE).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+      <div class="table-wrap" id="g-table"></div>
+      <div class="pager" id="g-pager"></div>
+    </div>`;
+  const load = async () => {
+    const qs = new URLSearchParams({ page: f.page, page_size: PAGE });
+    if (f.device) qs.set('device', f.device);
+    const res = await adminApi(`/api/admin/guests?${qs}`);
+    const t = res.totals;
+    const dv = t.devices_30d;
+    box.querySelector('#g-kpis').innerHTML = `
+      <div class="kpi"><div class="kpi__label">Гостей всего</div><div class="kpi__value">${num(t.guests)}</div><div class="kpi__note">разных браузеров без входа</div></div>
+      <div class="kpi"><div class="kpi__label">Заходили за 30 дней</div><div class="kpi__value">${num(t.active_30d)}</div></div>
+      <div class="kpi"><div class="kpi__label">Новых за 30 дней</div><div class="kpi__value">${num(t.new_30d)}</div></div>
+      <div class="kpi"><div class="kpi__label">С телефона</div><div class="kpi__value">${pctOf(dv.mobile, t.active_30d)}</div><div class="kpi__note">компьютер ${num(dv.desktop)} · планшет ${num(dv.tablet)} · телефон ${num(dv.mobile)}</div></div>`;
+    const tb = box.querySelector('#g-table');
+    if (!res.items.length) {
+      tb.innerHTML = `<div class="empty"><div class="empty__title">${f.device ? 'Никого не найдено' : 'Гостей пока нет'}</div><p>${f.device ? 'Выберите другое устройство.' : 'Гость появится здесь после первого захода на сайт без входа в аккаунт.'}</p></div>`;
+    } else {
+      tb.innerHTML = `<table class="table"><thead><tr><th>Гость</th><th>Первый заход</th><th>Последний раз</th><th class="r">Заходов</th><th class="r">Просмотров</th><th class="r" title="Переходов в магазины">Переходов</th><th class="r">Поисков</th><th class="r">В корзину</th></tr></thead><tbody>
+        ${res.items.map((g) => `<tr class="clickable" data-gid="${g.id}" title="Открыть действия гостя">
+          <td style="white-space:nowrap">Гость #${g.id}<span class="sub">${esc(DEVICE[g.device] || g.device)}</span></td>
+          <td class="num" style="white-space:nowrap">${esc(dateTime(g.created_at))}</td>
+          <td class="num" style="white-space:nowrap">${esc(relTime(g.last_seen_at))}</td>
+          <td class="r num">${num(g.visit_30d)}</td><td class="r num">${num(g.view_30d)}</td><td class="r num">${num(g.store_click_30d)}</td>
+          <td class="r num">${num(g.search_30d)}</td><td class="r num">${num(g.basket_add_30d)}</td></tr>`).join('')}
+        </tbody></table>`;
+      tb.querySelectorAll('[data-gid]').forEach((tr) => tr.addEventListener('click', () => openGuest(Number(tr.dataset.gid))));
+    }
+    pager(box.querySelector('#g-pager'), res.total, (f.page - 1) * PAGE, PAGE, (o) => { f.page = Math.floor(o / PAGE) + 1; load(); });
+  };
+  box.querySelector('#g-device').addEventListener('change', (e) => { f.device = e.target.value; f.page = 1; load(); });
+  await load();
+}
+
+// --- Зарегистрированные
+async function viewRegistered(box) {
   const f = { q: '', page: 1 };
   const PAGE = 30;
   box.innerHTML = `
-    ${head('Пользователи', 'Зарегистрированные посетители сайта, их избранное и действия. Действия записываются только после входа в аккаунт.')}
     <div class="kpis" id="u-kpis" style="margin-bottom:16px"></div>
     <div class="box">
       <div class="box__head"><h2 class="box__title">Аккаунты</h2></div>
@@ -631,12 +811,12 @@ async function viewUsers(box) {
     if (!res.items.length) {
       tb.innerHTML = `<div class="empty"><div class="empty__title">${f.q ? 'Никого не найдено' : 'Пользователей пока нет'}</div><p>${f.q ? 'Измените запрос.' : 'Регистрация на сайте необязательна; здесь появятся те, кто создаст аккаунт.'}</p></div>`;
     } else {
-      tb.innerHTML = `<table class="table"><thead><tr><th>Почта</th><th>Регистрация</th><th>Последний визит</th><th class="r">Избранное</th><th class="r">Действий за 30 дн</th><th class="r">Переходов в магазины</th></tr></thead><tbody>
+      tb.innerHTML = `<table class="table"><thead><tr><th>Почта</th><th>Регистрация</th><th>Последний визит</th><th class="r">Избранное</th><th class="r">Заходов за 30 дн</th><th class="r">Действий за 30 дн</th><th class="r">Переходов в магазины</th></tr></thead><tbody>
         ${res.items.map((u) => `<tr class="clickable" data-uid="${u.id}" title="Открыть карточку пользователя">
           <td class="wrap">${esc(u.email)}${u.is_active ? '' : '<span class="sub">отключён</span>'}</td>
           <td class="num" style="white-space:nowrap">${esc(dateTime(u.created_at))}</td>
           <td class="num" style="white-space:nowrap">${u.last_seen_at ? esc(relTime(u.last_seen_at)) : '—'}</td>
-          <td class="r num">${num(u.favorites)}</td><td class="r num">${num(u.events_30d)}</td><td class="r num">${num(u.store_clicks_30d)}</td></tr>`).join('')}
+          <td class="r num">${num(u.favorites)}</td><td class="r num">${num(u.visits_30d)}</td><td class="r num">${num(u.events_30d)}</td><td class="r num">${num(u.store_clicks_30d)}</td></tr>`).join('')}
         </tbody></table>`;
       tb.querySelectorAll('[data-uid]').forEach((tr) => tr.addEventListener('click', () => openUser(Number(tr.dataset.uid))));
     }
@@ -646,50 +826,88 @@ async function viewUsers(box) {
   await load();
 }
 
-async function openUser(uid) {
+const productLink = (pid, name) => (pid ? `<a href="/product/${pid}" target="_blank" rel="noopener">${esc(name || `товар #${pid}`)}</a>` : esc(name || '—'));
+
+// Открывает боковую панель и загружает данные; null — ошибка (уже показана в панели)
+async function openDrawerWith(path) {
   const dr = document.getElementById('drawer');
-  const bg = document.getElementById('drawer-bg');
   dr.innerHTML = '<div class="skeleton" style="height:200px"></div>';
   dr.classList.add('is-open');
-  bg.classList.add('is-open');
-  let d;
-  try { d = await adminApi(`/api/admin/users/${uid}`); } catch (e) {
+  document.getElementById('drawer-bg').classList.add('is-open');
+  try { return await adminApi(path); } catch (e) {
     dr.innerHTML = `<div class="error-box">${esc(e.message)}</div>`;
-    return;
+    return null;
   }
-  const u = d.user;
-  const c = d.counts;
-  const link = (pid, name) => (pid ? `<a href="/product/${pid}" target="_blank" rel="noopener">${esc(name || `товар #${pid}`)}</a>` : esc(name || '—'));
-  const chg = (a, b) => (a && b ? `${b > a ? '+' : b < a ? '−' : ''}${num(Math.abs(Math.round((b / a - 1) * 1000) / 10))}%` : '');
-  dr.innerHTML = `
-    <div class="drawer__head">
-      <div><div class="faint" style="font-size:12.5px">Пользователь #${u.id}${u.is_active ? '' : ' · отключён'}</div><h2 class="drawer__title">${esc(u.email)}</h2></div>
+}
+
+function drawerHead(sub, title) {
+  return `<div class="drawer__head">
+      <div><div class="faint" style="font-size:12.5px">${sub}</div><h2 class="drawer__title">${esc(title)}</h2></div>
       <button class="btn btn--ghost btn--sm" id="dr-close" type="button" aria-label="Закрыть">${icons.close}</button>
-    </div>
-    <div class="kv" style="margin-bottom:16px">
-      <div><span>Регистрация</span><b>${esc(dateTime(u.created_at))}</b></div>
-      <div><span>Последний вход</span><b>${u.last_login_at ? esc(dateTime(u.last_login_at)) : '—'}</b></div>
-      <div><span>Последний визит</span><b>${u.last_seen_at ? esc(dateTime(u.last_seen_at)) : '—'}</b></div>
+    </div>`;
+}
+
+// Общая часть карточки пользователя и гостя: счётчики, товары, поиски, лента действий
+function activityKV(c) {
+  return `<div><span>Заходов на сайт</span><b>${num(c.visit || 0)}</b></div>
       <div><span>Просмотров</span><b>${num(c.view || 0)}</b></div>
       <div><span>Переходов в магазины</span><b>${num(c.store_click || 0)}</b></div>
       <div><span>Поисков</span><b>${num(c.search || 0)}</b></div>
-    </div>
-    <h3 class="box__title" style="margin:6px 0 8px">Избранное (${d.favorites.length})</h3>
-    ${d.favorites.length ? `<table class="table"><thead><tr><th>Товар</th><th class="r">При добавлении</th><th class="r">Сейчас</th></tr></thead><tbody>
-      ${d.favorites.map((x) => `<tr><td class="wrap">${link(x.product_id, x.name)}<span class="sub">с ${esc(dateTime(x.added_at))}${x.is_active ? '' : ' · нет в каталоге'}</span></td>
-        <td class="r num">${money(x.price_at_add)}</td><td class="r num">${money(x.price_now)}<span class="sub">${chg(x.price_at_add, x.price_now)}</span></td></tr>`).join('')}
-    </tbody></table>` : '<p class="faint">Пусто</p>'}
+      <div><span>Добавлений в корзину</span><b>${num(c.basket_add || 0)}</b></div>`;
+}
+
+function activityHTML(d) {
+  return `
     <h3 class="box__title" style="margin:18px 0 8px">Часто отслеживаемые товары</h3>
-    ${d.tracked.length ? `<table class="table"><thead><tr><th>Товар</th><th class="r">Просмотров</th><th class="r">Переходов</th><th>Последний раз</th></tr></thead><tbody>
-      ${d.tracked.map((x) => `<tr><td class="wrap">${link(x.product_id, x.name)}</td><td class="r num">${num(x.views)}</td><td class="r num">${num(x.clicks)}</td><td class="num" style="white-space:nowrap">${esc(dateTime(x.last_at))}</td></tr>`).join('')}
+    ${d.tracked.length ? `<table class="table"><thead><tr><th>Товар</th><th class="r">Просмотров</th><th class="r">Переходов</th><th class="r">В корзину</th><th>Последний раз</th></tr></thead><tbody>
+      ${d.tracked.map((x) => `<tr><td class="wrap">${productLink(x.product_id, x.name)}</td><td class="r num">${num(x.views)}</td><td class="r num">${num(x.clicks)}</td><td class="r num">${num(x.basket)}</td><td class="num" style="white-space:nowrap">${esc(dateTime(x.last_at))}</td></tr>`).join('')}
     </tbody></table>` : '<p class="faint">Пока нет просмотров</p>'}
     <h3 class="box__title" style="margin:18px 0 8px">Поисковые запросы</h3>
     ${d.searches.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${d.searches.map((s) => `<span class="chip" style="cursor:default">${esc(s.query)} <small>${num(s.count)}</small></span>`).join('')}</div>` : '<p class="faint">Нет</p>'}
     <h3 class="box__title" style="margin:18px 0 8px">Последние действия</h3>
     ${d.events.length ? `<table class="table"><thead><tr><th>Время</th><th>Действие</th><th>Подробности</th></tr></thead><tbody>
       ${d.events.map((e) => `<tr><td class="num" style="white-space:nowrap">${esc(dateTime(e.created_at))}</td><td style="white-space:nowrap">${esc(e.label)}</td>
-        <td class="wrap">${e.kind === 'search' ? `«${esc(e.query || '')}»` : link(e.product_id, e.product_name)}${e.store ? `<span class="sub">${esc(SOURCE[e.store] || e.store)}</span>` : ''}</td></tr>`).join('')}
+        <td class="wrap">${e.kind === 'search' ? `«${esc(e.query || '')}»` : e.kind === 'visit' ? '' : productLink(e.product_id, e.product_name)}${e.store ? `<span class="sub">${esc(SOURCE[e.store] || e.store)}</span>` : ''}</td></tr>`).join('')}
     </tbody></table>` : '<p class="faint">Действий нет</p>'}`;
+}
+
+async function openUser(uid) {
+  const d = await openDrawerWith(`/api/admin/users/${uid}`);
+  if (!d) return;
+  const u = d.user;
+  const chg = (a, b) => (a && b ? `${b > a ? '+' : b < a ? '−' : ''}${num(Math.abs(Math.round((b / a - 1) * 1000) / 10))}%` : '');
+  const dr = document.getElementById('drawer');
+  dr.innerHTML = `
+    ${drawerHead(`Пользователь #${u.id}${u.is_active ? '' : ' · отключён'}`, u.email)}
+    <div class="kv" style="margin-bottom:16px">
+      <div><span>Регистрация</span><b>${esc(dateTime(u.created_at))}</b></div>
+      <div><span>Последний вход</span><b>${u.last_login_at ? esc(dateTime(u.last_login_at)) : '—'}</b></div>
+      <div><span>Последний визит</span><b>${u.last_seen_at ? esc(dateTime(u.last_seen_at)) : '—'}</b></div>
+      ${activityKV(d.counts)}
+    </div>
+    <h3 class="box__title" style="margin:6px 0 8px">Избранное (${d.favorites.length})</h3>
+    ${d.favorites.length ? `<table class="table"><thead><tr><th>Товар</th><th class="r">При добавлении</th><th class="r">Сейчас</th></tr></thead><tbody>
+      ${d.favorites.map((x) => `<tr><td class="wrap">${productLink(x.product_id, x.name)}<span class="sub">с ${esc(dateTime(x.added_at))}${x.is_active ? '' : ' · нет в каталоге'}</span></td>
+        <td class="r num">${money(x.price_at_add)}</td><td class="r num">${money(x.price_now)}<span class="sub">${chg(x.price_at_add, x.price_now)}</span></td></tr>`).join('')}
+    </tbody></table>` : '<p class="faint">Пусто</p>'}
+    ${activityHTML(d)}`;
+  dr.querySelector('#dr-close').addEventListener('click', closeDrawer);
+}
+
+async function openGuest(gid) {
+  const d = await openDrawerWith(`/api/admin/guests/${gid}`);
+  if (!d) return;
+  const g = d.guest;
+  const dr = document.getElementById('drawer');
+  dr.innerHTML = `
+    ${drawerHead('Гость без аккаунта · анонимно', `Гость #${g.id}`)}
+    <div class="kv" style="margin-bottom:16px">
+      <div><span>Устройство</span><b>${esc(DEVICE[g.device] || g.device)}</b></div>
+      <div><span>Первый заход</span><b>${esc(dateTime(g.created_at))}</b></div>
+      <div><span>Последний раз</span><b>${esc(dateTime(g.last_seen_at))}</b></div>
+      ${activityKV(d.counts)}
+    </div>
+    ${activityHTML(d)}`;
   dr.querySelector('#dr-close').addEventListener('click', closeDrawer);
 }
 

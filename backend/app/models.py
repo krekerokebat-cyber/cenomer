@@ -371,15 +371,45 @@ class Notification(Base):
 
 
 class UserEvent(Base):
-    """Действия пользователя с аккаунтом: просмотр карточки, переход в магазин, поиск, избранное.
-    Записываются только для вошедших пользователей; нужны для рекомендаций и админ-панели."""
+    """Действия пользователя с аккаунтом: заход на сайт, просмотр карточки, переход в магазин, поиск,
+    добавление в корзину, избранное. Нужны для рекомендаций и админ-панели."""
 
     __tablename__ = "user_events"
     __table_args__ = (Index("ix_user_events_user_time", "user_id", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    kind: Mapped[str] = mapped_column(String(20))  # view | store_click | search | fav_add | fav_remove
+    # visit | view | store_click | search | basket_add | fav_add | fav_remove
+    kind: Mapped[str] = mapped_column(String(20))
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), index=True)
+    store_id: Mapped[int | None] = mapped_column(ForeignKey("stores.id", ondelete="SET NULL"))
+    query: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Visitor(Base):
+    """Посетитель без аккаунта (гость) — для статистики в админ-панели. Браузер получает случайный
+    номер в cookie ck_vid; в базе лежит только его SHA-256. Почта, IP и полный User-Agent не хранятся,
+    только тип устройства (телефон, планшет, компьютер)."""
+
+    __tablename__ = "visitors"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    device: Mapped[str] = mapped_column(String(10), default="desktop")  # mobile | tablet | desktop
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class GuestEvent(Base):
+    """Действия гостя: те же виды, что у UserEvent, кроме избранного (оно только с аккаунтом)."""
+
+    __tablename__ = "guest_events"
+    __table_args__ = (Index("ix_guest_events_visitor_time", "visitor_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    visitor_id: Mapped[int] = mapped_column(ForeignKey("visitors.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # visit | view | store_click | search | basket_add
     product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), index=True)
     store_id: Mapped[int | None] = mapped_column(ForeignKey("stores.id", ondelete="SET NULL"))
     query: Mapped[str | None] = mapped_column(String(100))

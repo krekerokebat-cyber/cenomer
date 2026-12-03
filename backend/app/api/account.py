@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_session
 from ..models import Favorite, Notification, Product, Store, User
-from ..services import inflation, recommend, users
+from ..services import inflation, recommend, users, visitors
 from ..services.logs import log_event
 from ..timeutil import iso, utcnow
 from . import auth
@@ -288,20 +288,41 @@ class EventIn(BaseModel):
 @router.post("/events", status_code=204)
 def event(body: EventIn, request: Request, session: Session = Depends(get_session),
           user: User | None = Depends(current_user)):
-    """Клики и просмотры записываются только для вошедших пользователей; без аккаунта — ничего."""
+    """Заходы, просмотры, переходы в магазины, поиски и добавления в корзину.
+    Вошедшие — в журнал аккаунта (подборки «Для вас»). Гости — анонимно, по случайному номеру
+    браузера в cookie ck_vid (см. services/visitors.py), только для статистики в админ-панели."""
     _check_csrf(request)
-    if user is None or body.kind not in ("view", "store_click", "search"):
-        return Response(status_code=204)
+    done = Response(status_code=204)
+    kind = body.kind
+    if kind not in users.CLIENT_KINDS:
+        return done
     pid = body.product_id if body.product_id and session.get(Product, body.product_id) else None
     store_id = session.scalar(select(Store.id).where(Store.code == body.store)) if body.store else None
-    if body.kind in ("view", "store_click") and pid is None:
-        return Response(status_code=204)
-    if body.kind == "search" and not (body.query or "").strip():
-        return Response(status_code=204)
-    users.log_user_event(session, user, body.kind, product_id=pid, store_id=store_id,
-                         query=body.query if body.kind == "search" else None)
+    query = (body.query or "").strip() if kind == "search" else None
+    if (kind in ("view", "store_click", "basket_add") and pid is None) or (kind == "search" and not query):
+        return done
+    if kind == "visit":
+        pid = store_id = None
+    if user is not None:
+        users.log_user_event(session, user, kind, product_id=pid, store_id=store_id, query=query)
+        session.commit()
+        return done
+
+    if visitors.should_skip(request.headers):
+        return done
+    ip = auth.client_ip(request)
+    if not visitors.allow(f"ev:{ip}", visitors.EVENTS_PER_MINUTE, 60):
+        return done
+    visitor = visitors.by_token(session, request.cookies.get(visitors.VISITOR_COOKIE))
+    if visitor is None:
+        if not visitors.allow(f"new:{ip}", visitors.NEW_PER_HOUR, 3600):
+            return done
+        visitor, token = visitors.create(session, request.headers.get("user-agent"))
+        done.set_cookie(visitors.VISITOR_COOKIE, token, httponly=True, samesite="lax", secure=settings.cookie_secure,
+                        max_age=visitors.VISITOR_DAYS * 86400, path="/")
+    visitors.log_guest_event(session, visitor, kind, product_id=pid, store_id=store_id, query=query)
     session.commit()
-    return Response(status_code=204)
+    return done
 
 
 # ------------------------------------------------------------------ рекомендации и индекс

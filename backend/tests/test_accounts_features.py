@@ -162,12 +162,12 @@ def test_favorites_and_restock_notification(client, db):
 
 # ---------------------------------------------------------------------------- журнал действий и админка
 
-def test_events_only_for_logged_in_and_admin_users_tab(client, db):
+def test_account_events_and_admin_users_tab(client, db):
     s = stores(db)
     ingest(db, s["arbuz"], [offer("1", "Молоко Адал 2,5% 1 л", 600, brand="Адал")])
     pid = pid_of(db, "1")
     c = client
-    # без аккаунта ничего не записывается
+    # без аккаунта действие уходит в анонимную статистику гостей (tests/test_guests.py), не в журнал аккаунтов
     assert c.post("/api/events", json={"kind": "view", "product_id": pid}, headers=CSRF).status_code == 204
     assert db.scalar(select(func.count()).select_from(UserEvent)) == 0
 

@@ -98,10 +98,12 @@ export function basketQty(id) {
 export function setBasketQty(id, qty) {
   const items = getBasket();
   const i = items.findIndex((x) => x.id === id);
+  let added = false;
   if (qty <= 0) { if (i >= 0) items.splice(i, 1); }
   else if (i >= 0) items[i].qty = Math.min(99, qty);
-  else if (items.length < BASKET_MAX) items.push({ id, qty: Math.min(99, qty) });
+  else if (items.length < BASKET_MAX) { items.push({ id, qty: Math.min(99, qty) }); added = true; }
   setBasket(items);
+  if (added) track('basket_add', { product_id: id });
 }
 
 export const basketCount = () => getBasket().length;
@@ -120,19 +122,21 @@ export function applyAuth(res, { fresh = true } = {}) {
   if (fresh) window.dispatchEvent(new CustomEvent('auth-data', { detail: res && res.user ? res : { user: null } }));
   window.dispatchEvent(new CustomEvent('auth-change'));
   // события, случившиеся до ответа /api/auth/me (например, просмотр товара при открытии страницы)
-  const queued = trackQueue.splice(0);
-  if (auth.user) queued.forEach(([k, d]) => track(k, d));
+  trackQueue.splice(0).forEach(([k, d]) => track(k, d));
 }
 
 export async function loadAuth() {
   try { applyAuth(await api('/api/auth/me')); } catch { if (!auth.loaded) applyAuth(null, { fresh: false }); }
 }
 
-// Клики и просмотры записываются только для вошедших пользователей (для рекомендаций)
+// Заходы, просмотры, переходы в магазины, поиски и добавления в корзину. У вошедших — журнал аккаунта
+// (подборки «Для вас»), у гостей — анонимная статистика для админ-панели: случайный номер браузера
+// в cookie, без почты и IP. Если браузер просит не отслеживать, у гостя ничего не отправляется.
 const trackQueue = [];
+const noTrack = () => navigator.globalPrivacyControl === true || navigator.doNotTrack === '1';
 export function track(kind, data = {}) {
-  if (!auth.loaded) { if (trackQueue.length < 10) trackQueue.push([kind, data]); return; }
-  if (!auth.user) return;
+  if (!auth.loaded) { if (trackQueue.length < 20) trackQueue.push([kind, data]); return; }
+  if (!auth.user && noTrack()) return;
   fetch('/api/events', {
     method: 'POST', keepalive: true, credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pricekz' },

@@ -32,7 +32,18 @@ window.addEventListener('auth-change', () => {
   else if (location.pathname === '/') loadHomeForYou();
 });
 
-// Переход в магазин по ссылке «Открыть в …» (записывается только для вошедших пользователей)
+// Заход на сайт: при открытии и при возвращении на вкладку после получаса (сервер тоже считает
+// новым заходом только то, перед чем полчаса не было действий)
+const VISIT_GAP_MS = 30 * 60 * 1000;
+let lastVisitAt = Date.now();
+track('visit');
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || Date.now() - lastVisitAt < VISIT_GAP_MS) return;
+  lastVisitAt = Date.now();
+  track('visit');
+});
+
+// Переход в магазин по ссылке «Открыть в …» (журнал аккаунта или анонимная статистика гостей, см. track)
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[data-track-store]');
   if (a) track('store_click', { product_id: Number(a.dataset.trackProduct), store: a.dataset.trackStore });

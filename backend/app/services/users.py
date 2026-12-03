@@ -214,33 +214,54 @@ def save_prefs(user: User, prefs: dict) -> None:
 
 # ---------------------------------------------------------------------------- журнал действий
 
-EVENT_KINDS = {"view", "store_click", "search", "fav_add", "fav_remove"}
+EVENT_KINDS = {"visit", "view", "store_click", "search", "basket_add", "fav_add", "fav_remove"}
+CLIENT_KINDS = ("visit", "view", "store_click", "search", "basket_add")  # что может прислать сайт
+VISIT_GAP = timedelta(minutes=30)  # новый заход — если перед ним полчаса не было никаких действий
 
 
-def log_user_event(session: Session, user: User, kind: str, product_id: int | None = None,
-                   store_id: int | None = None, query: str | None = None, now: datetime | None = None) -> bool:
+def record_event(session: Session, model, owner_col, owner_id: int, kind: str, product_id: int | None = None,
+                 store_id: int | None = None, query: str | None = None, now: datetime | None = None) -> bool:
+    """Запись в журнал действий: UserEvent (owner_col — user_id) или GuestEvent (visitor_id).
+    Повтор того же действия чаще раза в 30 секунд не пишется; заход — только после получаса тишины."""
     if kind not in EVENT_KINDS:
         return False
     now = now or utcnow()
     query = (query or "").strip()[:100] or None
-    dup = session.scalar(select(UserEvent.id).where(
-        UserEvent.user_id == user.id, UserEvent.kind == kind, UserEvent.created_at >= now - EVENT_DEDUP,
-        UserEvent.product_id.is_(None) if product_id is None else UserEvent.product_id == product_id,
-        UserEvent.query.is_(None) if query is None else UserEvent.query == query).limit(1))
-    if dup:
+    if kind == "visit":
+        cond = [model.created_at >= now - VISIT_GAP]
+    else:
+        cond = [model.kind == kind, model.created_at >= now - EVENT_DEDUP,
+                model.product_id.is_(None) if product_id is None else model.product_id == product_id,
+                model.query.is_(None) if query is None else model.query == query]
+    if session.scalar(select(model.id).where(owner_col == owner_id, *cond).limit(1)):
         return False
-    session.add(UserEvent(user_id=user.id, kind=kind, product_id=product_id, store_id=store_id, query=query,
-                          created_at=now))
+    session.add(model(**{owner_col.key: owner_id}, kind=kind, product_id=product_id, store_id=store_id,
+                      query=query, created_at=now))
     return True
 
 
+def log_user_event(session: Session, user: User, kind: str, product_id: int | None = None,
+                   store_id: int | None = None, query: str | None = None, now: datetime | None = None) -> bool:
+    return record_event(session, UserEvent, UserEvent.user_id, user.id, kind, product_id, store_id, query, now)
+
+
 def prune_events(session: Session, now: datetime | None = None) -> int:
+    """Журнал старше года удаляется — и у аккаунтов, и у гостей (вместе с гостями, не заходившими год)."""
+    from ..models import GuestEvent, Visitor
+
     now = now or utcnow()
-    res = session.execute(delete(UserEvent).where(UserEvent.created_at < now - timedelta(days=EVENT_KEEP_DAYS))
+    old = now - timedelta(days=EVENT_KEEP_DAYS)
+    res = session.execute(delete(UserEvent).where(UserEvent.created_at < old)
                           .execution_options(synchronize_session=False))
+    guests = session.execute(delete(GuestEvent).where(GuestEvent.created_at < old)
+                             .execution_options(synchronize_session=False))
+    stale = select(Visitor.id).where(Visitor.last_seen_at < old)
+    session.execute(delete(GuestEvent).where(GuestEvent.visitor_id.in_(stale))
+                    .execution_options(synchronize_session=False))
+    session.execute(delete(Visitor).where(Visitor.last_seen_at < old).execution_options(synchronize_session=False))
     session.execute(delete(UserSession).where(UserSession.expires_at < now)
                     .execution_options(synchronize_session=False))
-    return res.rowcount or 0
+    return (res.rowcount or 0) + (guests.rowcount or 0)
 
 
 def delete_account(session: Session, user: User) -> None:

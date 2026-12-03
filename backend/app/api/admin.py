@@ -15,6 +15,7 @@ from ..models import (
     Category,
     DiscountEpisode,
     Favorite,
+    GuestEvent,
     LogEntry,
     MatchBlock,
     MatchSuggestion,
@@ -25,9 +26,11 @@ from ..models import (
     StoreProduct,
     User,
     UserEvent,
+    Visitor,
 )
 from ..normalize import query_variants
 from ..services import products as product_service
+from ..services import visitors
 from ..services.logs import log_event
 from ..services.runner import enqueue_run
 from ..timeutil import iso, local_midnight_utc, to_local, utcnow
@@ -523,9 +526,47 @@ def rematch(session: Session = Depends(get_session)):
     return {"ok": True, "queued": True, "dispatch": _dispatch_external()}
 
 
-# ------------------------------------------------------------------ пользователи
-EVENT_LABELS = {"view": "Просмотр карточки", "store_click": "Переход в магазин", "search": "Поиск",
-                "fav_add": "Добавил в избранное", "fav_remove": "Убрал из избранного"}
+# ------------------------------------------------------------------ пользователи и гости
+EVENT_LABELS = {"visit": "Заход на сайт", "view": "Просмотр карточки", "store_click": "Переход в магазин",
+                "search": "Поиск", "basket_add": "Добавление в корзину",
+                "fav_add": "Добавление в избранное", "fav_remove": "Удаление из избранного"}
+ACT_KINDS = ("visit", "view", "store_click", "search", "basket_add")  # общие для гостей и аккаунтов
+
+
+def _kind_sums(model) -> list:
+    return [func.sum(case((model.kind == k, 1), else_=0)).label(k) for k in ACT_KINDS]
+
+
+def _activity(session: Session, model, owner_col, owner_id: int) -> dict:
+    """Действия одного посетителя (аккаунта или гостя): счётчики, товары, поиски, лента."""
+    ctx = Ctx(session)
+    tracked = session.execute(
+        select(model.product_id, Product.name, func.count().label("n"),
+               func.sum(case((model.kind == "view", 1), else_=0)),
+               func.sum(case((model.kind == "store_click", 1), else_=0)),
+               func.sum(case((model.kind == "basket_add", 1), else_=0)),
+               func.max(model.created_at))
+        .join(Product, Product.id == model.product_id)
+        .where(owner_col == owner_id, model.kind.in_(("view", "store_click", "basket_add")))
+        .group_by(model.product_id, Product.name).order_by(func.count().desc()).limit(20)).all()
+    searches = session.execute(
+        select(model.query, func.count(), func.max(model.created_at))
+        .where(owner_col == owner_id, model.kind == "search")
+        .group_by(model.query).order_by(func.count().desc()).limit(15)).all()
+    events = session.execute(
+        select(model, Product.name).outerjoin(Product, Product.id == model.product_id)
+        .where(owner_col == owner_id).order_by(model.created_at.desc(), model.id.desc()).limit(150)).all()
+    by_kind = dict(session.execute(select(model.kind, func.count()).where(owner_col == owner_id)
+                                   .group_by(model.kind)).all())
+    return {
+        "counts": {k: int(v) for k, v in by_kind.items()},
+        "tracked": [{"product_id": pid, "name": name, "total": int(n), "views": int(v or 0), "clicks": int(c or 0),
+                     "basket": int(b or 0), "last_at": iso(t)} for pid, name, n, v, c, b, t in tracked],
+        "searches": [{"query": qq, "count": int(n), "last_at": iso(t)} for qq, n, t in searches],
+        "events": [{"kind": e.kind, "label": EVENT_LABELS.get(e.kind, e.kind), "product_id": e.product_id,
+                    "product_name": name, "store": ctx.store_code(e.store_id), "query": e.query,
+                    "created_at": iso(e.created_at)} for e, name in events],
+    }
 
 
 @router.get("/users", dependencies=guard)
@@ -533,10 +574,11 @@ def users_list(q: str | None = Query(None, max_length=100), page: int = Query(1,
                page_size: int = Query(30, ge=1, le=100), session: Session = Depends(get_session)):
     since = utcnow() - timedelta(days=30)
     favs = select(Favorite.user_id, func.count().label("n")).group_by(Favorite.user_id).subquery()
-    evs = (select(UserEvent.user_id, func.count().label("n"),
-                  func.sum(case((UserEvent.kind == "store_click", 1), else_=0)).label("clicks"))
+    evs = (select(UserEvent.user_id, func.sum(case((UserEvent.kind != "visit", 1), else_=0)).label("n"),
+                  func.sum(case((UserEvent.kind == "store_click", 1), else_=0)).label("clicks"),
+                  func.sum(case((UserEvent.kind == "visit", 1), else_=0)).label("visits"))
            .where(UserEvent.created_at >= since).group_by(UserEvent.user_id).subquery())
-    stmt = select(User, favs.c.n, evs.c.n, evs.c.clicks).outerjoin(favs, favs.c.user_id == User.id) \
+    stmt = select(User, favs.c.n, evs.c.n, evs.c.clicks, evs.c.visits).outerjoin(favs, favs.c.user_id == User.id) \
         .outerjoin(evs, evs.c.user_id == User.id)
     if q and q.strip():
         stmt = stmt.where(User.email.like(f"%{q.strip().lower()}%"))
@@ -551,7 +593,7 @@ def users_list(q: str | None = Query(None, max_length=100), page: int = Query(1,
     return {
         "items": [{"id": u.id, "email": u.email, "created_at": iso(u.created_at), "last_seen_at": iso(u.last_seen_at),
                    "is_active": u.is_active, "favorites": int(nf or 0), "events_30d": int(ne or 0),
-                   "store_clicks_30d": int(nc or 0)} for u, nf, ne, nc in rows],
+                   "store_clicks_30d": int(nc or 0), "visits_30d": int(nv or 0)} for u, nf, ne, nc, nv in rows],
         "total": total, "page": page, "page_size": page_size,
         "totals": {"users": session.scalar(select(func.count()).select_from(User)) or 0,
                    "active_30d": session.scalar(select(func.count()).select_from(User)
@@ -566,40 +608,119 @@ def user_detail(user_id: int, session: Session = Depends(get_session)):
     u = session.get(User, user_id)
     if u is None:
         raise HTTPException(404, "Пользователь не найден")
-    ctx = Ctx(session)
     favs = session.execute(
         select(Favorite, Product.name, Product.best_price, Product.is_active)
         .join(Product, Product.id == Favorite.product_id).where(Favorite.user_id == u.id)
         .order_by(Favorite.created_at.desc())).all()
-    # часто отслеживаемые: просмотры, переходы в магазин и избранное по каждому товару
-    tracked = session.execute(
-        select(UserEvent.product_id, Product.name, func.count().label("n"),
-               func.sum(case((UserEvent.kind == "view", 1), else_=0)),
-               func.sum(case((UserEvent.kind == "store_click", 1), else_=0)),
-               func.max(UserEvent.created_at))
-        .join(Product, Product.id == UserEvent.product_id)
-        .where(UserEvent.user_id == u.id, UserEvent.kind.in_(("view", "store_click")))
-        .group_by(UserEvent.product_id, Product.name).order_by(func.count().desc()).limit(20)).all()
-    searches = session.execute(
-        select(UserEvent.query, func.count(), func.max(UserEvent.created_at))
-        .where(UserEvent.user_id == u.id, UserEvent.kind == "search")
-        .group_by(UserEvent.query).order_by(func.count().desc()).limit(15)).all()
-    events = session.execute(
-        select(UserEvent, Product.name).outerjoin(Product, Product.id == UserEvent.product_id)
-        .where(UserEvent.user_id == u.id).order_by(UserEvent.created_at.desc(), UserEvent.id.desc()).limit(150)).all()
-    by_kind = dict(session.execute(select(UserEvent.kind, func.count()).where(UserEvent.user_id == u.id)
-                                   .group_by(UserEvent.kind)).all())
     return {
         "user": {"id": u.id, "email": u.email, "created_at": iso(u.created_at), "last_login_at": iso(u.last_login_at),
                  "last_seen_at": iso(u.last_seen_at), "is_active": u.is_active},
-        "counts": {k: int(v) for k, v in by_kind.items()},
         "favorites": [{"product_id": f.product_id, "name": name, "added_at": iso(f.created_at),
                        "price_at_add": r(f.price_at_add), "price_now": r(price), "is_active": bool(active)}
                       for f, name, price, active in favs],
-        "tracked": [{"product_id": pid, "name": name, "total": int(n), "views": int(v or 0), "clicks": int(c or 0),
-                     "last_at": iso(t)} for pid, name, n, v, c, t in tracked],
-        "searches": [{"query": qq, "count": int(n), "last_at": iso(t)} for qq, n, t in searches],
-        "events": [{"kind": e.kind, "label": EVENT_LABELS.get(e.kind, e.kind), "product_id": e.product_id,
-                    "product_name": name, "store": ctx.store_code(e.store_id), "query": e.query,
-                    "created_at": iso(e.created_at)} for e, name in events],
+        **_activity(session, UserEvent, UserEvent.user_id, u.id),
+    }
+
+
+@router.get("/guests", dependencies=guard)
+def guests_list(device: str | None = Query(None, pattern="^(mobile|tablet|desktop)$"),
+                page: int = Query(1, ge=1, le=10000), page_size: int = Query(30, ge=1, le=100),
+                session: Session = Depends(get_session)):
+    """Гости — посетители без аккаунта (анонимно, по случайному номеру браузера)."""
+    since = utcnow() - timedelta(days=30)
+    evs = (select(GuestEvent.visitor_id, *_kind_sums(GuestEvent))
+           .where(GuestEvent.created_at >= since).group_by(GuestEvent.visitor_id).subquery())
+    cond = [Visitor.device == device] if device else []
+    rows = session.execute(
+        select(Visitor, *[evs.c[k] for k in ACT_KINDS]).outerjoin(evs, evs.c.visitor_id == Visitor.id).where(*cond)
+        .order_by(Visitor.last_seen_at.desc(), Visitor.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+    devices = dict(session.execute(select(Visitor.device, func.count()).where(Visitor.last_seen_at >= since)
+                                   .group_by(Visitor.device)).all())
+    return {
+        "items": [{"id": v.id, "device": v.device, "created_at": iso(v.created_at), "last_seen_at": iso(v.last_seen_at),
+                   **{f"{k}_30d": int(n or 0) for k, n in zip(ACT_KINDS, rest)}} for v, *rest in rows],
+        "total": session.scalar(select(func.count()).select_from(Visitor).where(*cond)) or 0,
+        "page": page, "page_size": page_size,
+        "totals": {"guests": session.scalar(select(func.count()).select_from(Visitor)) or 0,
+                   "active_30d": sum(devices.values()),
+                   "new_30d": session.scalar(select(func.count()).select_from(Visitor)
+                                             .where(Visitor.created_at >= since)) or 0,
+                   "devices_30d": {d: int(devices.get(d, 0)) for d in visitors.DEVICES}},
+    }
+
+
+@router.get("/guests/{visitor_id}", dependencies=guard)
+def guest_detail(visitor_id: int, session: Session = Depends(get_session)):
+    v = session.get(Visitor, visitor_id)
+    if v is None:
+        raise HTTPException(404, "Гость не найден")
+    return {"guest": {"id": v.id, "device": v.device, "created_at": iso(v.created_at),
+                      "last_seen_at": iso(v.last_seen_at)},
+            **_activity(session, GuestEvent, GuestEvent.visitor_id, v.id)}
+
+
+AUDIENCE_DAYS = (7, 30, 90)
+
+
+@router.get("/audience", dependencies=guard)
+def audience(days: int = Query(30), session: Session = Depends(get_session)):
+    """Гости и зарегистрированные вместе: сколько их, что делают, что смотрят и ищут — с разбивкой."""
+    if days not in AUDIENCE_DAYS:
+        raise HTTPException(400, "Период может быть 7, 30 или 90 дней")
+    since = local_midnight_utc(days - 1)
+    sides = {"guests": (GuestEvent, GuestEvent.visitor_id), "users": (UserEvent, UserEvent.user_id)}
+
+    metrics = {"people": {}, **{k: {} for k in ACT_KINDS}}
+    first_day = to_local(since).date()
+    by_day = {(first_day + timedelta(days=i)).isoformat(): {"guests": set(), "users": set()} for i in range(days)}
+    products: dict[int, dict] = {}
+    searches: dict[str, dict] = {}
+    for side, (model, owner) in sides.items():
+        period = model.created_at >= since
+        metrics["people"][side] = session.scalar(select(func.count(owner.distinct())).where(period)) or 0
+        kinds = dict(session.execute(select(model.kind, func.count()).where(period).group_by(model.kind)).all())
+        for k in ACT_KINDS:
+            metrics[k][side] = int(kinds.get(k, 0))
+        # уникальные посетители по местным дням (в Python: одинаково для SQLite и PostgreSQL)
+        for oid, at in session.execute(select(owner, model.created_at).where(period)
+                                       .execution_options(yield_per=5000)):
+            day = by_day.get(to_local(at).date().isoformat())
+            if day is not None:
+                day[side].add(oid)
+        for pid, v, c, b in session.execute(
+                select(model.product_id, *[func.sum(case((model.kind == k, 1), else_=0))
+                                           for k in ("view", "store_click", "basket_add")])
+                .where(period, model.product_id.is_not(None), model.kind.in_(("view", "store_click", "basket_add")))
+                .group_by(model.product_id)):
+            p = products.setdefault(pid, {"product_id": pid})
+            p[side] = {"views": int(v or 0), "clicks": int(c or 0), "basket": int(b or 0)}
+        for qq, n in session.execute(select(model.query, func.count())
+                                     .where(period, model.kind == "search", model.query.is_not(None))
+                                     .group_by(model.query)):
+            key = qq.lower()  # «Молоко» и «молоко» — один запрос (lower() в SQLite не знает кириллицу)
+            searches.setdefault(key, {"query": key, "guests": 0, "users": 0})[side] += int(n)
+
+    empty = {"views": 0, "clicks": 0, "basket": 0}
+    for p in products.values():
+        p.setdefault("guests", dict(empty))
+        p.setdefault("users", dict(empty))
+        p["total"] = sum(p["guests"].values()) + sum(p["users"].values())
+    top = sorted(products.values(), key=lambda x: (-x["total"], x["product_id"]))[:15]
+    names = dict(session.execute(select(Product.id, Product.name)
+                                 .where(Product.id.in_([p["product_id"] for p in top]))).all()) if top else {}
+    for p in top:
+        p["name"] = names.get(p["product_id"])
+    devices = dict(session.execute(select(Visitor.device, func.count()).where(Visitor.last_seen_at >= since)
+                                   .group_by(Visitor.device)).all())
+    return {
+        "days": days, "since": iso(since),
+        "metrics": {k: {"guests": int(v.get("guests", 0)), "users": int(v.get("users", 0))}
+                    for k, v in metrics.items()},
+        "new": {"guests": session.scalar(select(func.count()).select_from(Visitor)
+                                         .where(Visitor.created_at >= since)) or 0,
+                "users": session.scalar(select(func.count()).select_from(User).where(User.created_at >= since)) or 0},
+        "by_day": [{"date": d, "guests": len(x["guests"]), "users": len(x["users"])} for d, x in by_day.items()],
+        "top_products": top,
+        "top_searches": sorted(searches.values(), key=lambda x: (-(x["guests"] + x["users"]), x["query"]))[:20],
+        "guest_devices": {d: int(devices.get(d, 0)) for d in visitors.DEVICES},
     }

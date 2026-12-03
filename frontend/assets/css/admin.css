@@ -110,6 +110,16 @@
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
 .toast--err { border-color: rgba(240, 84, 92, .5); }
 
+/* «Пользователи»: вкладки Вместе / Зарегистрированные / Гости и цвета серий
+   (слоты 1 и 2 категориальной палитры; для светлой темы — их светлые ступени) */
+:root { --series-guests: #3987e5; --series-users: #d95926; }
+:root[data-theme="light"] { --series-guests: #2a78d6; --series-users: #eb6834; }
+.u-tabs { margin-bottom: 16px; }
+.u-tabs a { padding: 7px 14px; border-radius: 7px; color: var(--text-2); font-size: 13.5px; white-space: nowrap; transition: all .15s; }
+.u-tabs a:hover { color: var(--text); }
+.u-tabs a.is-active { background: var(--surface-4); color: var(--text); }
+.tip-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+
 /* график запусков */
 .bars { position: relative; }
 .bars svg { width: 100%; height: 200px; display: block; }
