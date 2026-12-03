@@ -1046,3 +1046,18 @@ dl.kv--tight dd { text-align: right; font-weight: 600; }
 }.filter__note { margin: 6px 10px 0; font-size: calc(12.5px * var(--fz)); line-height: 1.45; }
 .settings .acc-panel { scroll-margin-top: 140px; }
 @media (max-width: 680px) { .settings .acc-panel { scroll-margin-top: 70px; } }
+/* ---------------------------------------------------------------- разделы: Продукты | Техника */
+.segswitch { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 16px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; max-width: 100%; }
+.segswitch a { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 16px; border-radius: 7px; color: var(--text-2); font-size: calc(14px * var(--fz)); font-weight: 500; text-decoration: none; white-space: nowrap; transition: background .15s, color .15s; }
+.segswitch a:hover { color: var(--text); }
+.segswitch a.is-active { background: var(--surface-3); color: var(--text); }
+.segswitch small { color: var(--text-3); font-size: calc(12px * var(--fz)); font-weight: 400; }
+.seg-note { margin: -6px 0 14px; font-size: calc(13px * var(--fz)); line-height: 1.5; max-width: 760px; }
+.suggest-all--other { margin-top: 0; }
+.home-tech__cats { margin-bottom: 14px; }
+.pref-group + .pref-group { margin-top: 14px; }
+.pref-group .filter__title { margin-bottom: 6px; }
+@media (max-width: 680px) {
+  .segswitch { display: flex; }
+  .segswitch a { flex: 1 1 0; justify-content: center; padding: 0 10px; }
+}

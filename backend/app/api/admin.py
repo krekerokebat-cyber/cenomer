@@ -107,6 +107,7 @@ def dashboard(session: Session = Depends(get_session)):
         durations = [(x.finished_at - x.started_at).total_seconds() for x in recent if x.started_at]
         stores.append({
             "code": st.code, "name": st.name, "color": st.color, "is_enabled": st.is_enabled,
+            "kind": st.kind or "grocery",
             "interval_minutes": st.update_interval_minutes,
             "min_interval_minutes": MIN_INTERVAL_MIN.get(st.code, DEFAULT_MIN_INTERVAL),
             "last_status": st.last_status, "last_error": st.last_error,

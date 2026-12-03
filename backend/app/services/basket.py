@@ -60,13 +60,17 @@ def compute(session: Session, items: list[tuple[int, int]], store_ids: set[int] 
     ни в итогах по магазинам, ни в самом дешёвом варианте покупки. None — все магазины."""
     all_stores = list(session.scalars(select(Store).order_by(Store.id)))
     by_id = {s.id: s for s in all_stores}
-    stores = [s for s in all_stores if store_ids is None or s.id in store_ids]
     products = _resolve(session, [pid for pid, _ in items])
     real_ids = sorted({p.id for p in products.values()})
     offers: dict[int, list[StoreProduct]] = {}
     if real_ids:
         for sp in session.scalars(select(StoreProduct).where(StoreProduct.product_id.in_(real_ids))):
             offers.setdefault(sp.product_id, []).append(sp)
+    # Магазины тех разделов (продукты, техника), к которым относятся товары корзины: в корзине
+    # продуктов не нужны итоги по магазинам техники, где этих товаров не бывает, и наоборот
+    kinds = {by_id[sp.store_id].kind or "grocery" for lst in offers.values() for sp in lst if sp.store_id in by_id}
+    stores = [s for s in all_stores if (store_ids is None or s.id in store_ids)
+              and (not kinds or (s.kind or "grocery") in kinds)]
     # Связи «в ассортименте» (как в карточках): учитываются, только если товар продаётся сам
     extras = assortment.load_extras(session, real_ids)
 

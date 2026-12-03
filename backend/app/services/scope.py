@@ -29,17 +29,40 @@ class Scope:
     codes: set[str]
 
 
-def parse(session: Session, raw: str | None) -> Scope | None:
+def parse(session: Session, raw: str | None, segment: str | None = None) -> Scope | None:
     """Коды магазинов через запятую → Scope. None — ограничения нет: параметр пустой,
-    коды неизвестны или выбраны все магазины."""
+    коды неизвестны или выбраны все магазины.
+    segment — раздел сайта (grocery | tech): учитываются только магазины этого раздела, поэтому
+    выбор «Моих магазинов» среди продуктовых не скрывает раздел «Техника», и наоборот."""
     codes = {c.strip() for c in (raw or "").split(",") if c.strip()}
     if not codes:
         return None
     stores = list(session.scalars(select(Store)))
+    if segment:
+        stores = [s for s in stores if (s.kind or "grocery") == segment]
     chosen = [s for s in stores if s.code in codes]
     if not chosen or len(chosen) == len(stores):
         return None
     return Scope(ids=[s.id for s in chosen], codes={s.code for s in chosen})
+
+
+def store_ids_any_segment(session: Session, raw: str | None) -> set[int] | None:
+    """«Мои магазины» для корзины, где могут быть и продукты, и техника: в каждом разделе
+    учитывается выбор посетителя, а если в разделе ничего не выбрано — все его магазины.
+    None — ограничения нет."""
+    if not (raw or "").strip():
+        return None
+    stores = list(session.scalars(select(Store)))
+    out: set[int] = set()
+    limited = False
+    for seg in {(s.kind or "grocery") for s in stores}:
+        sc = parse(session, raw, seg)
+        if sc is None:
+            out |= {s.id for s in stores if (s.kind or "grocery") == seg}
+        else:
+            out |= set(sc.ids)
+            limited = True
+    return out if limited else None
 
 
 def _available(o):

@@ -9,7 +9,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, load_only
 
-from ..categories import category_ids_by_slug, map_category_slug
+from ..categories import OTHER_SLUG, category_ids_by_slug, map_category_slug
 from ..models import DiscountEpisode, PriceHistory, Product, Store, StoredImage, StoreProduct
 from ..normalize import format_size, unit_price
 from ..scrapers.base import IMAGES_PATH, ScrapedOffer
@@ -63,6 +63,7 @@ def ingest_offers(session: Session, store: Store, run_id: int | None, offers: li
     stats = IngestStats(new_product_ids=[])
     now = utcnow()
     cat_ids = category_ids_by_slug(session)
+    segment = store.kind or "grocery"
     save_images(session, offers, now)
     session.flush()
     existing: dict[str, StoreProduct] = {
@@ -86,7 +87,7 @@ def ingest_offers(session: Session, store: Store, run_id: int | None, offers: li
         seen.add(o.external_id)
         stats.seen += 1
         up, ul = unit_price(o.price, o.size)
-        fields = _fields(o, cat_ids)
+        fields = _fields(o, cat_ids, segment)
         digest = _digest(fields)
         sp = existing.get(o.external_id)
         if sp is None:
@@ -226,7 +227,7 @@ def save_images(session: Session, offers: list[ScrapedOffer], now) -> None:
 _COMPOSITION = ("ingredients", "kcal", "protein", "fat", "carbs")
 
 
-def _fields(o: ScrapedOffer, cat_ids: dict[str, int]) -> dict:
+def _fields(o: ScrapedOffer, cat_ids: dict[str, int], segment: str = "grocery") -> dict:
     size_value = o.size.value if o.size.known else None
     size_unit = o.size.unit if o.size.known else None
     fields = {
@@ -236,7 +237,8 @@ def _fields(o: ScrapedOffer, cat_ids: dict[str, int]) -> dict:
         "manufacturer": o.manufacturer,
         "country": o.country,
         "category_raw": (o.category_raw or None) and o.category_raw[:300],
-        "category_id": cat_ids.get(map_category_slug(o.category_raw)) or cat_ids.get("other"),
+        "category_id": (cat_ids.get(map_category_slug(o.category_raw, segment))
+                        or cat_ids.get(OTHER_SLUG.get(segment, "other"))),
         "barcode": o.barcode,
         "size_value": size_value,
         "size_unit": size_unit,

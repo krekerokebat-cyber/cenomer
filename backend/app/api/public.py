@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
+from ..categories import in_segment, segment_of
 from ..config import settings
 from ..db import get_session
 from ..models import Category, DiscountEpisode, PriceHistory, Product, ScrapeRun, Store, StoredImage, StoreProduct
@@ -113,6 +114,8 @@ def stored_image(name: str, session: Session = Depends(get_session)):
 
 @router.get("/meta")
 def meta(session: Session = Depends(get_session)):
+    """Справочник сайта. Магазины и категории обоих разделов (kind / segment: grocery — продукты,
+    tech — техника); totals — по продуктам, tech_totals — по технике."""
     stores = []
     for st in session.scalars(select(Store).order_by(Store.id)):
         active = session.scalar(select(func.count()).select_from(StoreProduct).where(
@@ -123,35 +126,46 @@ def meta(session: Session = Depends(get_session)):
             ScrapeRun.store_id == st.id, ScrapeRun.status == "running"))
         stores.append({
             "code": st.code, "name": st.name, "color": st.color, "base_url": st.base_url,
+            "kind": st.kind or "grocery",
             "is_enabled": st.is_enabled, "update_interval_minutes": st.update_interval_minutes,
             "last_success_at": iso(st.last_success_at), "last_data_at": iso(last_data),
             "last_status": st.last_status, "active_offers": active, "updating_now": bool(running),
         })
     counts = dict(session.execute(
         select(Product.category_id, func.count()).where(_visible()).group_by(Product.category_id)).all())
-    cats = [{"slug": c.slug, "name": c.name, "count": counts.get(c.id, 0)}
+    cats = [{"slug": c.slug, "name": c.name, "count": counts.get(c.id, 0), "segment": c.segment or "grocery"}
             for c in session.scalars(select(Category).order_by(Category.sort_order))]
-    totals = {
-        "products": session.scalar(select(func.count()).select_from(Product).where(_visible())),
-        "comparable": session.scalar(select(func.count()).select_from(Product).where(_visible(), _comparable())),
-        "offers": session.scalar(select(func.count()).select_from(StoreProduct).where(StoreProduct.is_active.is_(True))),
-        "price_points": session.scalar(select(func.count()).select_from(PriceHistory)),
-    }
+    kinds = {s["code"]: s["kind"] for s in stores}
+
+    def offers_of(kind: str) -> int:
+        return sum(s["active_offers"] for s in stores if kinds[s["code"]] == kind)
+
+    def seg_totals(seg: str) -> dict:
+        return {
+            "products": session.scalar(select(func.count()).select_from(Product).where(_visible(), in_segment(seg))),
+            "comparable": session.scalar(select(func.count()).select_from(Product)
+                                         .where(_visible(), _comparable(), in_segment(seg))),
+            "offers": offers_of(seg),
+        }
+
+    totals = seg_totals("grocery")
+    totals["price_points"] = session.scalar(select(func.count()).select_from(PriceHistory))
     return {
         "city": {"slug": settings.city, "name": settings.city_info["name"]},
         "stores": stores,
         "categories": cats,
         "totals": totals,
+        "tech_totals": seg_totals("tech"),
         "generated_at": iso(utcnow()),
     }
 
 
 def _filtered(q: str | None, store: str | None, category: str | None, min_price: float | None,
               max_price: float | None, min_discount: float | None, compare: bool, session: Session,
-              scope: "scope_service.Scope | None" = None, in_stock: bool = False):
-    """Запрос карточек по фильтрам каталога. Возвращает (запрос, план поиска, ключи сортировки
-    в пределах «Моих магазинов» или None, если магазины не ограничены)."""
-    stmt = select(Product).where(_visible())
+              scope: "scope_service.Scope | None" = None, in_stock: bool = False, segment: str = "grocery"):
+    """Запрос карточек по фильтрам каталога раздела segment (grocery | tech). Возвращает (запрос,
+    план поиска, ключи сортировки в пределах «Моих магазинов» или None, если магазины не ограничены)."""
+    stmt = select(Product).where(_visible(), in_segment(segment))
     pl = None
     keys = None
     if scope is not None:
@@ -232,14 +246,17 @@ def list_products(
     page_size: int = Query(24, ge=1, le=60),
     scope: str | None = Query(None, max_length=200),
     in_stock: bool = False,
+    segment: str = Query("grocery", max_length=10),
     session: Session = Depends(get_session),
 ):
-    """scope — «Мои магазины» из настроек (коды через запятую), in_stock — «Только в наличии»."""
+    """scope — «Мои магазины» из настроек (коды через запятую), in_stock — «Только в наличии»,
+    segment — раздел сайта: grocery (продукты, по умолчанию) или tech (техника)."""
     if sort not in SORTS:
         sort = "relevance"
-    sc = scope_service.parse(session, scope)
+    seg = segment_of(segment)
+    sc = scope_service.parse(session, scope, seg)
     stmt, pl, keys = _filtered(q, store, category, min_price, max_price, min_discount, compare, session,
-                               scope=sc, in_stock=in_stock)
+                               scope=sc, in_stock=in_stock, segment=seg)
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = list(session.scalars(_order(stmt, sort, pl, keys).offset((page - 1) * page_size).limit(page_size)))
     items = _cards(session, rows, Ctx(session), sc)
@@ -254,11 +271,12 @@ def list_products(
 
 
 @router.get("/suggest")
-def suggest(q: str = Query(..., min_length=1, max_length=100), session: Session = Depends(get_session)):
+def suggest(q: str = Query(..., min_length=1, max_length=100), segment: str = Query("grocery", max_length=10),
+            session: Session = Depends(get_session)):
     cond, pl = _search_condition(session, q)
     if cond is None:
         return {"items": []}
-    stmt = _order(select(Product).where(_visible(), cond), "relevance", pl).limit(8)
+    stmt = _order(select(Product).where(_visible(), in_segment(segment_of(segment)), cond), "relevance", pl).limit(8)
     ctx = Ctx(session)
     items = [{
         "id": p.id, "name": p.name, "image_url": p.image_url, "best_price": r(p.best_price),
@@ -398,12 +416,13 @@ def product_history(product_id: int, days: int = Query(90, ge=1, le=3650), sessi
 @router.get("/deals")
 def deals(kind: str = Query("cheaper_elsewhere"), limit: int = Query(12, ge=1, le=48),
           category: str | None = None, scope: str | None = Query(None, max_length=200),
-          session: Session = Depends(get_session)):
-    """Подборки главной. scope — «Мои магазины» из настроек (коды через запятую)."""
+          segment: str = Query("grocery", max_length=10), session: Session = Depends(get_session)):
+    """Подборки главной (segment — раздел сайта). scope — «Мои магазины» из настроек (коды через запятую)."""
     ctx = Ctx(session)
-    sc = scope_service.parse(session, scope)
+    seg = segment_of(segment)
+    sc = scope_service.parse(session, scope, seg)
     # в подборки попадают только товары, которые сейчас можно купить хотя бы в одном (из выбранных) магазине
-    base = select(Product).where(_visible(), scope_service.in_stock(sc))
+    base = select(Product).where(_visible(), in_segment(seg), scope_service.in_stock(sc))
     keys = None
     if sc is not None:
         sub = scope_service.offers_subquery(sc)
@@ -482,8 +501,7 @@ def basket(items: str = Query("", max_length=2000), scope: str | None = Query(No
     """Стоимость корзины по магазинам. items — «id:количество» через запятую, например 12:2,15:1;
     scope — «Мои магазины» из настроек: считаются только они."""
     parsed = basket_service.parse_items(items)
-    sc = scope_service.parse(session, scope)
-    return basket_service.compute(session, parsed, store_ids=set(sc.ids) if sc else None)
+    return basket_service.compute(session, parsed, store_ids=scope_service.store_ids_any_segment(session, scope))
 
 
 def _price_drops(session: Session, base, limit: int, store_ids: list[int] | None = None):

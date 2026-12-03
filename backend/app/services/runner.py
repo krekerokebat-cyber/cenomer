@@ -120,7 +120,8 @@ def execute_run(run_id: int) -> str:
             if mstats is not None:
                 log_event("info", "matching",
                           f"Сопоставление: групп из нескольких магазинов — {mstats.groups_multi} "
-                          f"(по штрихкоду {mstats.barcode_links}, по названию {mstats.auto_links}), "
+                          f"(по штрихкоду {mstats.barcode_links}, по названию {mstats.auto_links}, "
+                          f"техника по модели {mstats.model_links}), "
                           f"на проверку — {mstats.suggestions}", run_id=run_id)
             status = "success" if result.complete and result.errors == 0 else "partial"
         except Exception as exc:

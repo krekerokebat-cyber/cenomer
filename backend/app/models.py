@@ -32,6 +32,9 @@ class Store(Base):
     name: Mapped[str] = mapped_column(String(100))
     base_url: Mapped[str] = mapped_column(String(255))
     color: Mapped[str | None] = mapped_column(String(16))
+    # Раздел сайта: grocery — продукты (главная, каталог), tech — техника (раздел «Техника»).
+    # Товары разных разделов не сопоставляются между собой.
+    kind: Mapped[str] = mapped_column(String(8), default="grocery")
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     update_interval_minutes: Mapped[int] = mapped_column(Integer, default=60)
 
@@ -57,6 +60,7 @@ class Category(Base):
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(120))
     sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    segment: Mapped[str] = mapped_column(String(8), default="grocery")  # grocery | tech, как Store.kind
 
 
 class Product(Base):

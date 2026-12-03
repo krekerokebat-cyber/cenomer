@@ -20,7 +20,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, select
 
-from .config import DEFAULT_MIN_INTERVAL, MIN_INTERVAL_MIN, settings
+from .config import DEFAULT_MIN_INTERVAL, MIN_INTERVAL_MIN, TECH_RETRY_AFTER_FAILURE_MIN, settings
 from .db import init_db, session_scope
 from .models import AppSetting, ScrapeRun, Store
 from .services import products as product_service
@@ -83,7 +83,10 @@ def schedule_due() -> None:
                 continue
             interval = _interval(st)
             if st.last_status == "failed":
-                interval = min(interval, settings.retry_after_failure_min)
+                retry = settings.retry_after_failure_min
+                if st.kind == "tech":
+                    retry = max(retry, TECH_RETRY_AFTER_FAILURE_MIN)
+                interval = min(interval, retry)
             if st.last_run_started_at is None or st.last_run_started_at + timedelta(minutes=interval) - grace <= now:
                 due.append(st.id)
     for sid in due:
@@ -101,7 +104,8 @@ def _maybe_rematch() -> None:
             st = run_matching(s)
             product_service.recompute(s, None)
     log_event("info", "matching",
-              f"Готово: групп — {st.groups_multi} (штрихкод {st.barcode_links}, название {st.auto_links}), "
+              f"Готово: групп — {st.groups_multi} (штрихкод {st.barcode_links}, название {st.auto_links}, "
+              f"модель {st.model_links}), "
               f"на проверку — {st.suggestions}")
 
 

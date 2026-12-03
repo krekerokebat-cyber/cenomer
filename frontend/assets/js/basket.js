@@ -1,16 +1,19 @@
 // Умная корзина: стоимость списка покупок в каждом магазине и самый дешёвый вариант.
 import { api, esc, money, plural, icons, dateTime, dateShort, getBasket, setBasket, setBasketQty, attachTips } from './lib.js';
-import { scopeCodes, scopeParam } from './settings.js';
+import { scopeCodes, KINDS, kindStores } from './settings.js';
 
 export async function viewBasket(ctx) {
   const { app, state } = ctx;
   document.title = 'Корзина — Ценомер';
   const meta = await ctx.getMeta();
-  // «Мои магазины» из настроек: корзина считается только по ним
-  const codes = scopeCodes(meta.stores);
-  const scopeQ = scopeParam(meta.stores);
+  // «Мои магазины» из настроек: корзина считается только по ним. Выбор свой в каждом разделе
+  // (продукты, техника); в разделе без ограничения учитываются все его магазины.
+  const byKind = KINDS.map(([k]) => { const st = kindStores(meta.stores, k); return [st, scopeCodes(st)]; });
+  const codes = byKind.some(([, c]) => c) ? byKind.flatMap(([st, c]) => c || st.map((s) => s.code)) : null;
+  const scopeQ = codes ? `scope=${encodeURIComponent(codes.join(','))}` : '';
+  const chosenNames = byKind.flatMap(([st, c]) => (c ? st.filter((s) => c.includes(s.code)).map((s) => s.name) : []));
   const scopeNote = codes
-    ? `<a class="chip chip--scope" href="/settings#stores" data-link title="Изменить в настройках">Только мои магазины: ${esc(meta.stores.filter((s) => codes.includes(s.code)).map((s) => s.name).join(', '))} ${icons.settings}</a>`
+    ? `<a class="chip chip--scope" href="/settings#stores" data-link title="Изменить в настройках">Только мои магазины: ${esc(chosenNames.join(', '))} ${icons.settings}</a>`
     : '';
   let seq = 0;
   let subsCache = { key: null, items: {} };

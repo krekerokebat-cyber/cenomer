@@ -8,11 +8,31 @@ import { viewAnalytics } from './analytics.js';
 import { viewBasket } from './basket.js';
 import { viewAccount, renderHeaderAccount, syncFavButtons } from './account.js';
 import { viewPromos } from './promos.js';
-import { viewSettings, applyTheme, applyAccess, prefs, setPrefs, scopeCodes, scopeParam, SORT_LABELS } from './settings.js';
+import {
+  viewSettings, applyTheme, applyAccess, prefs, setPrefs, scopeCodes, kindStores, SORT_LABELS,
+} from './settings.js';
 import './sync.js';  // корзина и настройки в аккаунте — до первого ответа /api/auth/me
 
 const app = document.getElementById('app');
-const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null, closeMore: null };
+// segment — раздел сайта текущей страницы (grocery — продукты, tech — техника): по нему ищет поиск в шапке
+const state = { meta: null, metaAt: 0, cleanup: [], lastPath: null, closeMore: null, segment: 'grocery' };
+
+// Разделы сайта: у каждого свой каталог, свои магазины (meta.stores[].kind) и категории (meta.categories[].segment)
+const SEGMENTS = {
+  grocery: { path: '/catalog', title: 'Продукты', catalog: 'Каталог' },
+  tech: { path: '/tech', title: 'Техника', catalog: 'Техника' },
+};
+const segCats = (meta, seg) => meta.categories.filter((c) => (c.segment || 'grocery') === seg);
+const otherSeg = (seg) => (seg === 'tech' ? 'grocery' : 'tech');
+
+// «каждые 30 мин», «каждые 2 ч», «раз в сутки»
+function everyText(min) {
+  if (!min) return '';
+  if (min % 1440 === 0) return min === 1440 ? 'раз в сутки' : `раз в ${num(min / 1440)} ${plural(min / 1440, 'день', 'дня', 'дней')}`;
+  if (min === 60) return 'каждый час';
+  if (min % 60 === 0) return `каждые ${num(min / 60)} ч`;
+  return `каждые ${num(min)} мин`;
+}
 
 applyTheme();
 applyAccess();
@@ -60,7 +80,8 @@ function renderBasketCount() {
 
 // ------------------------------------------------------------------ нижнее меню на телефоне
 // Главные разделы всегда под пальцем: Каталог, Сравнение, Скидки, Корзина; остальное — в «Ещё».
-const MORE_KEYS = ['promos', 'analytics', 'settings', 'account'];
+// В технику можно перейти и из «Ещё», и переключателем «Продукты | Техника» в каталоге.
+const MORE_KEYS = ['tech', 'promos', 'analytics', 'settings', 'account'];
 
 function moreHTML() {
   const key = navKey();
@@ -68,6 +89,7 @@ function moreHTML() {
     <a class="more__link ${key === k ? 'is-active' : ''}" href="${href}" data-link ${key === k ? 'aria-current="page"' : ''}>
       ${icon}<span class="more__text"><b>${title}</b><small>${sub}</small></span></a>`;
   const rows = [
+    link('/tech', 'tech', icons.grid, 'Техника', 'Смартфоны, ноутбуки, ТВ и бытовая техника'),
     link('/promos', 'promos', icons.archive, 'Архив акций', 'Как часто магазины повторяют скидки'),
     link('/analytics', 'analytics', icons.chart, 'Аналитика', 'Кто чаще снижает цены и что дорожает'),
     auth.user
@@ -199,6 +221,7 @@ function navKey() {
   const p = location.pathname;
   const qs = new URLSearchParams(location.search);
   if (p === '/catalog') return qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
+  if (p === '/tech') return 'tech';
   if (p === '/analytics') return 'analytics';
   if (p === '/basket') return 'basket';
   if (p === '/promos') return 'promos';
@@ -226,13 +249,16 @@ async function route() {
   state.lastPath = path;
   if (state.closeMore) state.closeMore();
   setNav();
+  // раздел страницы; на странице товара уточняется после загрузки товара (viewProduct)
+  state.segment = path === '/tech' ? 'tech' : 'grocery';
   const hs = document.getElementById('header-search');
   hs.style.visibility = path === '/' ? 'hidden' : 'visible';
-  if (!hs.dataset.mounted) { mountSearch(hs, {}); hs.dataset.mounted = '1'; }
+  if (!hs.dataset.mounted) { mountSearch(hs, { segment: () => state.segment }); hs.dataset.mounted = '1'; }
   syncHeaderSearch();
   try {
     if (path === '/') return await viewHome();
-    if (path === '/catalog') return await viewCatalog();
+    if (path === '/catalog') return await viewCatalog('grocery');
+    if (path === '/tech') return await viewCatalog('tech');
     if (path === '/analytics') return await viewAnalytics(viewCtx);
     if (path === '/basket') return await viewBasket(viewCtx);
     if (path === '/promos') return await viewPromos(viewCtx);
@@ -247,15 +273,20 @@ async function route() {
   }
 }
 
+const SEARCH_HINT = { grocery: 'Поиск товаров и брендов', tech: 'Поиск техники: модель или бренд' };
+
 function syncHeaderSearch() {
   const input = document.querySelector('#header-search input');
   if (!input) return;
-  input.value = location.pathname === '/catalog' ? new URLSearchParams(location.search).get('q') || '' : '';
+  const inCatalog = location.pathname === '/catalog' || location.pathname === '/tech';
+  input.value = inCatalog ? new URLSearchParams(location.search).get('q') || '' : '';
+  input.placeholder = SEARCH_HINT[state.segment] || SEARCH_HINT.grocery;
   input.dispatchEvent(new Event('sync'));
 }
 
 // ------------------------------------------------------------------ поиск с подсказками
-function mountSearch(container, { hero = false, value = '' } = {}) {
+// segment — функция, возвращающая раздел для поиска (grocery | tech): у поиска в шапке он зависит от страницы
+function mountSearch(container, { hero = false, value = '', segment = () => 'grocery' } = {}) {
   container.innerHTML = `
     <form class="search ${hero ? 'search--hero' : ''}" role="search" autocomplete="off">
       <div class="search__box">
@@ -278,15 +309,19 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
   const close = () => { box.classList.remove('is-open'); active = -1; };
   const toggleClear = () => clear.classList.toggle('is-visible', !!input.value);
   const render = (q) => {
+    const seg = segment();
+    const other = otherSeg(seg);
+    // всегда можно поискать то же в другом разделе: «iphone» в продуктах ничего не найдёт
+    const otherLink = `<a class="suggest-all suggest-all--other" href="${SEGMENTS[other].path}?q=${encodeURIComponent(q)}" data-link>Искать «${esc(q)}» в разделе «${SEGMENTS[other].title}»</a>`;
     if (!items.length) {
-      box.innerHTML = `<div class="suggest-item" style="cursor:default;color:var(--text-3)">Ничего не найдено по запросу «${esc(q)}»</div>`;
+      box.innerHTML = `<div class="suggest-item" style="cursor:default;color:var(--text-3)">Ничего не найдено по запросу «${esc(q)}» в разделе «${SEGMENTS[seg].title}»</div>${otherLink}`;
     } else {
       box.innerHTML = (corrected ? `<div class="suggest-fix">Показаны результаты по запросу «<b>${esc(corrected)}</b>»</div>` : '') + items.map((it, i) => `
         <a class="suggest-item ${i === active ? 'is-active' : ''}" href="/product/${it.id}" data-link role="option">
           <span class="suggest-item__img">${it.image_url ? `<img src="${esc(it.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
           <span class="suggest-item__name">${esc(it.name)}<small>${it.has_comparison ? 'Есть в нескольких магазинах' : esc(storeName(it.best_store))}</small></span>
           <span class="suggest-item__price num">${it.has_comparison ? 'от ' : ''}${money(it.best_price)}</span>
-        </a>`).join('') + `<a class="suggest-all" href="/catalog?q=${encodeURIComponent(q)}" data-link>Все результаты по запросу «${esc(q)}»</a>`;
+        </a>`).join('') + `<a class="suggest-all" href="${SEGMENTS[seg].path}?q=${encodeURIComponent(q)}" data-link>Все результаты по запросу «${esc(q)}»</a>${otherLink}`;
     }
     box.classList.add('is-open');
   };
@@ -295,7 +330,7 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
     if (q.length < 2) { close(); return; }
     const my = ++seq;
     try {
-      const res = await api(`/api/suggest?q=${encodeURIComponent(q)}`);
+      const res = await api(`/api/suggest?q=${encodeURIComponent(q)}&segment=${segment()}`);
       if (my !== seq) return;
       items = res.items;
       corrected = res.corrected || null;
@@ -330,7 +365,8 @@ function mountSearch(container, { hero = false, value = '' } = {}) {
     e.preventDefault();
     close();
     const q = input.value.trim();
-    navigate(q ? `/catalog?q=${encodeURIComponent(q)}` : '/catalog');
+    const path = SEGMENTS[segment()].path;
+    navigate(q ? `${path}?q=${encodeURIComponent(q)}` : path);
     input.blur();
   });
   toggleClear();
@@ -417,20 +453,64 @@ const viewCtx = {
 const skeletons = (n) => Array.from({ length: n }, () => '<div class="skeleton skel-card"></div>').join('');
 
 // ------------------------------------------------------------------ главная
+const STORE_DESC = {
+  magnum: 'Акционные предложения с сайта magnum.kz',
+  arbuz: 'Полный онлайн-каталог arbuz.kz',
+  astore: 'Каталог акций a-store.kz, распознанный с картинок',
+  technodom: 'Интернет-магазин technodom.kz, цены для Алматы',
+  sulpak: 'Интернет-магазин sulpak.kz, цены для Алматы',
+  whitewind: 'Интернет-магазин shop.kz, цены для Алматы',
+  evrika: 'Интернет-магазин evrika.com, цены для Алматы',
+};
+
+const listText = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} и ${names[names.length - 1]}` : names.join(''));
+
+function storeCardHTML(s) {
+  return `
+    <div class="card store-card">
+      <div class="store-card__mark" style="background:${esc(s.color)}">${esc(s.name[0])}</div>
+      <div class="store-card__body">
+        <div class="store-card__title">${esc(s.name)}
+          ${s.updating_now ? '<span class="badge badge--warn">обновляется</span>' : s.last_status === 'failed' ? '<span class="badge badge--err">ошибка обновления</span>' : ''}</div>
+        <div class="store-card__desc">${esc(STORE_DESC[s.code] || s.base_url)} · ${num(s.active_offers)} ${plural(s.active_offers, 'позиция', 'позиции', 'позиций')}</div>
+        <div class="store-card__upd"><i class="live-dot ${s.last_data_at ? '' : 'is-stale'}"></i>
+          ${s.last_success_at ? `Обновлено ${esc(dateTime(s.last_success_at))}` : s.last_data_at ? `Данные получены ${esc(dateTime(s.last_data_at))}` : 'Ещё не обновлялся'}</div>
+        <div class="store-card__upd faint">Автоматическая проверка ${esc(everyText(s.update_interval_minutes))}</div>
+      </div>
+    </div>`;
+}
+
+// Блок «Техника» на главной: магазины техники и её категории (подборки главной — только продукты)
+function homeTechHTML(meta) {
+  const stores = kindStores(meta.stores, 'tech');
+  if (!stores.length) return '';
+  const cats = segCats(meta, 'tech').filter((c) => c.count > 0);
+  const t = meta.tech_totals || {};
+  const sub = t.products
+    ? `${num(t.products)} ${plural(t.products, 'товар', 'товара', 'товаров')}, из них ${num(t.comparable)} можно сравнить между магазинами`
+    : 'Цены техники собираются раз в сутки — первые товары появятся после ближайшего сбора';
+  return `
+    <section class="section">
+      <div class="section__head">
+        <div><h2 class="section__title">Техника</h2>
+          <p class="section__sub">Смартфоны, ноутбуки, телевизоры и бытовая техника в ${esc(listText(stores.map((s) => s.name)))}. ${esc(sub)}</p></div>
+        <a class="link-more" href="/tech" data-link>Открыть раздел ${icons.arrow}</a>
+      </div>
+      ${cats.length ? `<div class="chips home-tech__cats">${cats.map((c) => `<a class="chip" href="/tech?category=${c.slug}" data-link>${esc(c.name)} <small class="num">${num(c.count)}</small></a>`).join('')}</div>` : ''}
+      <div class="stores-row">${stores.map(storeCardHTML).join('')}</div>
+    </section>`;
+}
+
 async function viewHome() {
-  document.title = 'Ценомер — сравнение цен в Magnum, Arbuz и A-Store';
+  document.title = 'Ценомер — сравнение цен на продукты и технику в Алматы';
   app.innerHTML = `<div class="page"><div class="container"><div class="hero"><div class="skeleton" style="height:320px"></div></div></div></div>`;
   const meta = await getMeta(true);
   const last = latestUpdate(meta);
   const busy = meta.stores.some((s) => s.updating_now);
-  const topCats = [...meta.categories].filter((c) => c.count > 0).sort((a, b) => b.count - a.count).slice(0, 8);
-  const storeDesc = {
-    magnum: 'Акционные предложения с сайта magnum.kz',
-    arbuz: 'Полный онлайн-каталог arbuz.kz',
-    astore: 'Каталог акций a-store.kz, распознанный с картинок',
-  };
-  const storeNames = meta.stores.map((s) => s.name);
-  const storeList = storeNames.length > 1 ? `${storeNames.slice(0, -1).join(', ')} и ${storeNames[storeNames.length - 1]}` : storeNames.join('');
+  const groceryStores = kindStores(meta.stores, 'grocery');
+  const groceryCats = segCats(meta, 'grocery').filter((c) => c.count > 0);
+  const topCats = [...groceryCats].sort((a, b) => b.count - a.count).slice(0, 8);
+  const storeList = listText(groceryStores.map((s) => s.name));
   app.innerHTML = `
     <div class="page">
       <div class="container">
@@ -438,7 +518,7 @@ async function viewHome() {
           <span class="hero__eyebrow"><i class="live-dot ${busy ? 'is-busy' : last ? '' : 'is-stale'}"></i>
             ${busy ? 'Сейчас идёт обновление цен' : last ? `Цены обновлены ${esc(relTime(last))}` : 'Данные ещё не собраны'} · ${esc(meta.city.name)}</span>
           <h1 class="hero__title">Узнайте, где <em>дешевле</em>, прежде чем идти за покупками</h1>
-          <p class="hero__lead">Сравниваем цены ${esc(storeList)}, следим за скидками и показываем, как менялась цена каждого товара.</p>
+          <p class="hero__lead">Сравниваем цены ${esc(storeList)}, следим за скидками и показываем, как менялась цена каждого товара.${kindStores(meta.stores, 'tech').length ? ' Технику — в отдельном <a href="/tech" data-link>разделе «Техника»</a>.' : ''}</p>
           <div class="hero__search" id="hero-search"></div>
           <div class="hero__cats">${topCats.map((c) => `<a class="chip" href="/catalog?category=${c.slug}" data-link>${esc(c.name)} <small class="num">${num(c.count)}</small></a>`).join('')}</div>
         </section>
@@ -449,18 +529,7 @@ async function viewHome() {
           <div class="stat"><div class="stat__value num">${num(meta.totals.offers)}</div><div class="stat__label">актуальных цен</div></div>
           <div class="stat"><div class="stat__value num">${num(meta.totals.price_points)}</div><div class="stat__label">записей в истории цен</div></div>
         </div>
-        <div class="stores-row">${meta.stores.map((s) => `
-          <div class="card store-card">
-            <div class="store-card__mark" style="background:${esc(s.color)}">${esc(s.name[0])}</div>
-            <div class="store-card__body">
-              <div class="store-card__title">${esc(s.name)}
-                ${s.updating_now ? '<span class="badge badge--warn">обновляется</span>' : s.last_status === 'failed' ? '<span class="badge badge--err">ошибка обновления</span>' : ''}</div>
-              <div class="store-card__desc">${esc(storeDesc[s.code] || s.base_url)} · ${num(s.active_offers)} ${plural(s.active_offers, 'позиция', 'позиции', 'позиций')}</div>
-              <div class="store-card__upd"><i class="live-dot ${s.last_data_at ? '' : 'is-stale'}"></i>
-                ${s.last_success_at ? `Обновлено ${esc(dateTime(s.last_success_at))}` : s.last_data_at ? `Данные получены ${esc(dateTime(s.last_data_at))}` : 'Ещё не обновлялся'}</div>
-              <div class="store-card__upd faint">Автоматическая проверка каждые ${num(s.update_interval_minutes)} мин</div>
-            </div>
-          </div>`).join('')}</div>
+        <div class="stores-row">${groceryStores.map(storeCardHTML).join('')}</div>
 
         <div id="home-foryou"></div>
         ${dealSection('cheaper_elsewhere', 'Выгоднее в другом магазине', 'Одинаковые товары, которые сейчас заметно дешевле в одном из магазинов', '/catalog?compare=1&sort=savings')}
@@ -469,9 +538,10 @@ async function viewHome() {
 
         <section class="section">
           <div class="section__head"><div><h2 class="section__title">Категории</h2></div><a class="link-more" href="/catalog" data-link>Весь каталог ${icons.arrow}</a></div>
-          <div class="cats">${meta.categories.filter((c) => c.count > 0).map((c) => `
+          <div class="cats">${groceryCats.map((c) => `
             <a class="cat-tile" href="/catalog?category=${c.slug}" data-link><span>${esc(c.name)}</span><small>${num(c.count)}</small></a>`).join('')}</div>
         </section>
+        ${homeTechHTML(meta)}
       </div>
     </div>`;
   mountSearch(document.getElementById('hero-search'), { hero: true });
@@ -522,10 +592,11 @@ async function loadDeals(kind) {
   if (!sec) return;
   const grid = sec.querySelector('.grid');
   try {
-    const sp = scopeParam(state.meta && state.meta.stores);  // «Мои магазины» из настроек
+    // «Мои магазины» из настроек; подборки главной — по продуктам
+    const codes = scopeCodes(kindStores(state.meta && state.meta.stores, 'grocery'));
+    const sp = codes ? `scope=${encodeURIComponent(codes.join(','))}` : '';
     const res = await api(`/api/deals?kind=${kind}&limit=8${sp ? '&' + sp : ''}`);
     if (!res.items.length) {
-      const codes = scopeCodes(state.meta && state.meta.stores);
       if (kind === 'cheaper_elsewhere' && codes && codes.length === 1) {
         grid.outerHTML = `<div class="notice">${icons.info}<span>В <a href="/settings#stores" data-link>настройках</a> выбран один магазин — сравнивать цены не с чем.</span></div>`;
         return;
@@ -581,32 +652,53 @@ function filtersToQuery(f) {
   return q.toString();
 }
 
-// Запрос к /api/products: сортировка и наличие — всегда явно, плюс «Мои магазины»
-function filtersToApi(f, scope) {
+// Запрос к /api/products: сортировка и наличие — всегда явно, плюс «Мои магазины» и раздел
+function filtersToApi(f, scope, seg = 'grocery') {
   const q = new URLSearchParams(filtersToQuery(f));
   q.delete('in_stock');
   q.delete('sort');
   if (f.sort !== 'relevance') q.set('sort', f.sort);
   if (f.in_stock) q.set('in_stock', 'true');
   if (scope) q.set('scope', scope.join(','));
+  if (seg !== 'grocery') q.set('segment', seg);
   return q.toString();
 }
 
-async function viewCatalog() {
+// Переключатель «Продукты | Техника» над каталогом; поисковый запрос переносится в другой раздел
+function segSwitchHTML(meta, seg, query) {
+  const count = { grocery: (meta.totals || {}).products, tech: (meta.tech_totals || {}).products };
+  return `
+    <nav class="segswitch" aria-label="Раздел каталога">${Object.entries(SEGMENTS).map(([k, s]) => `
+      <a href="${s.path}${query ? '?q=' + encodeURIComponent(query) : ''}" data-link class="${k === seg ? 'is-active' : ''}" ${k === seg ? 'aria-current="page"' : ''}>
+        ${esc(s.title)}${count[k] != null ? ` <small class="num">${num(count[k])}</small>` : ''}</a>`).join('')}
+    </nav>`;
+}
+
+async function viewCatalog(seg = 'grocery') {
   const meta = await getMeta();
+  const base = SEGMENTS[seg];
   const f = readFilters();
-  // «Мои магазины»: в фильтре только они; магазин из ссылки, скрытый в настройках, не учитывается
-  const scope = scopeCodes(meta.stores);
-  const shownStores = scope ? meta.stores.filter((s) => scope.includes(s.code)) : meta.stores;
-  if (scope) f.store = f.store.filter((c) => scope.includes(c));
+  if (seg === 'tech' && f.sort === 'unit_price') f.sort = 'relevance';  // сортировка из настроек, у техники её нет
+  // Магазины и категории раздела. «Мои магазины»: в фильтре только они; магазин из ссылки,
+  // скрытый в настройках, не учитывается
+  const segStores = kindStores(meta.stores, seg);
+  const cats = segCats(meta, seg);
+  const scope = scopeCodes(segStores);
+  const shownStores = scope ? segStores.filter((s) => scope.includes(s.code)) : segStores;
+  f.store = f.store.filter((c) => shownStores.some((s) => s.code === c));
   const view = prefs().view;
-  const cat = meta.categories.find((c) => c.slug === f.category);
-  let title = 'Каталог';
+  const cat = cats.find((c) => c.slug === f.category);
+  if (!cat) f.category = '';
+  let title = base.catalog;
   if (f.q) title = `Результаты по запросу «${f.q}»`;
   else if (cat) title = cat.name;
-  else if (f.compare) title = 'Сравнение цен';
-  else if (f.sort === 'discount' && f.min_discount) title = 'Товары со скидкой';
-  document.title = `${title} — Ценомер`;
+  else if (f.compare) title = seg === 'tech' ? 'Сравнение цен на технику' : 'Сравнение цен';
+  else if (f.sort === 'discount' && f.min_discount) title = seg === 'tech' ? 'Техника со скидкой' : 'Товары со скидкой';
+  document.title = `${title}${seg === 'tech' && title !== base.catalog ? ' — Техника' : ''} — Ценомер`;
+  const sorts = Object.entries(SORT_LABELS).filter(([k]) => seg !== 'tech' || k !== 'unit_price');  // у техники нет цены за кг
+  const techNote = seg === 'tech'
+    ? `<p class="seg-note faint">Цены интернет-магазинов ${esc(listText(segStores.map((s) => s.name)))} для Алматы, обновляются ${esc(everyText((segStores[0] || {}).update_interval_minutes) || 'раз в сутки')}. Одним товаром считаются только совпадающие модель, память и цвет.</p>`
+    : '';
 
   const discOpts = [['', 'Любая'], ['10', 'от 10%'], ['25', 'от 25%'], ['50', 'от 50%']];
   app.innerHTML = `
@@ -637,24 +729,26 @@ async function viewCatalog() {
             <h3 class="filter__title">Категории</h3>
             <div class="filter__list">
               <div class="filter-opt ${!f.category ? 'is-active' : ''}" data-cat="">Все категории</div>
-              ${meta.categories.filter((c) => c.count > 0).map((c) => `<div class="filter-opt ${f.category === c.slug ? 'is-active' : ''}" data-cat="${c.slug}"><span>${esc(c.name)}</span><small class="num">${num(c.count)}</small></div>`).join('')}
+              ${cats.filter((c) => c.count > 0).map((c) => `<div class="filter-opt ${f.category === c.slug ? 'is-active' : ''}" data-cat="${c.slug}"><span>${esc(c.name)}</span><small class="num">${num(c.count)}</small></div>`).join('')}
             </div>
           </div>
           <button class="btn btn--ghost btn--sm" id="reset-filters" type="button">Сбросить фильтры</button>
         </aside>
         <div class="overlay" id="overlay"></div>
         <section>
+          ${segSwitchHTML(meta, seg, f.q)}
           <div class="results__head">
             <div><h1 class="results__title">${esc(title)}</h1><div class="results__count" id="count">Загрузка…</div></div>
             <div class="results__tools">
               <button class="btn btn--sm filters-toggle" id="filters-open" type="button">${icons.filter}Фильтры</button>
-              <select class="select" id="sort" aria-label="Сортировка">${Object.entries(SORT_LABELS).map(([k, l]) => `<option value="${k}" ${f.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+              <select class="select" id="sort" aria-label="Сортировка">${sorts.map(([k, l]) => `<option value="${k}" ${f.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
               <div class="seg seg--2 view-toggle" role="group" aria-label="Вид каталога">
                 <button type="button" data-view="grid" class="${view === 'grid' ? 'is-active' : ''}" aria-pressed="${view === 'grid'}" title="Сеткой" aria-label="Сеткой">${icons.grid}</button>
                 <button type="button" data-view="list" class="${view === 'list' ? 'is-active' : ''}" aria-pressed="${view === 'list'}" title="Списком" aria-label="Списком">${icons.list}</button>
               </div>
             </div>
           </div>
+          ${techNote}
           <div class="active-filters" id="active-filters"></div>
           <div id="corrected"></div>
           <div class="grid grid--3 ${view === 'list' ? 'grid--list' : ''}" id="results">${skeletons(6)}</div>
@@ -666,9 +760,9 @@ async function viewCatalog() {
   const apply = (patch) => {
     const nf = { ...readFilters(), ...patch };
     const qs = filtersToQuery(nf);
-    history.replaceState({}, '', `/catalog${qs ? '?' + qs : ''}`);
+    history.replaceState({}, '', `${base.path}${qs ? '?' + qs : ''}`);
     setNav();
-    viewCatalog();
+    viewCatalog(seg);
   };
 
   app.querySelectorAll('input[data-f="store"]').forEach((cb) => cb.addEventListener('change', () => {
@@ -699,7 +793,7 @@ async function viewCatalog() {
     i.addEventListener('keydown', (e) => { if (e.key === 'Enter') priceApply(); });
   });
   app.querySelector('#sort').addEventListener('change', (e) => apply({ sort: e.target.value }));
-  app.querySelector('#reset-filters').addEventListener('click', () => navigate(f.q ? `/catalog?q=${encodeURIComponent(f.q)}` : '/catalog', { replace: true }));
+  app.querySelector('#reset-filters').addEventListener('click', () => navigate(f.q ? `${base.path}?q=${encodeURIComponent(f.q)}` : base.path, { replace: true }));
   const panel = app.querySelector('#filters');
   const overlay = app.querySelector('#overlay');
   const openF = () => { panel.classList.add('is-open'); overlay.classList.add('is-open'); };
@@ -738,11 +832,11 @@ async function viewCatalog() {
   const grid = app.querySelector('#results');
   const more = app.querySelector('#more');
   const count = app.querySelector('#count');
-  const base = filtersToApi(f, scope);
+  const apiQs = filtersToApi(f, scope, seg);
   const fixBox = app.querySelector('#corrected');
   if (f.q) track('search', { query: f.q });
   const load = async (append) => {
-    const res = await api(`/api/products?${base}${base ? '&' : ''}page=${page}&page_size=24`);
+    const res = await api(`/api/products?${apiQs}${apiQs ? '&' : ''}page=${page}&page_size=24`);
     count.textContent = `${num(res.total)} ${plural(res.total, 'товар', 'товара', 'товаров')}`;
     if (!append) {
       fixBox.innerHTML = res.corrected && res.total
@@ -750,12 +844,19 @@ async function viewCatalog() {
         : '';
     }
     if (!res.total) {
-      const hint = f.compare && scope && scope.length === 1
-        ? `В <a href="/settings#stores" data-link>настройках</a> выбран один магазин — сравнивать цены не с чем.`
-        : scope
-          ? `Попробуйте изменить запрос или сбросить фильтры. Учитываются только ваши магазины — их можно изменить в <a href="/settings#stores" data-link>настройках</a>.`
-          : 'Попробуйте изменить запрос или сбросить фильтры.';
-      grid.outerHTML = `<div class="empty" id="results"><div class="empty__title">Ничего не найдено</div><p>${hint}</p></div>`;
+      const other = SEGMENTS[otherSeg(seg)];
+      const elsewhere = f.q
+        ? ` Или поищите <a href="${other.path}?q=${encodeURIComponent(f.q)}" data-link>«${esc(f.q)}» в разделе «${esc(other.title)}»</a>.`
+        : '';
+      const noData = seg === 'tech' && !(meta.tech_totals || {}).products;
+      const hint = noData
+        ? 'Цены техники ещё не собраны: магазины техники обновляются раз в сутки, товары появятся после ближайшего сбора.'
+        : f.compare && scope && scope.length === 1
+          ? `В <a href="/settings#stores" data-link>настройках</a> выбран один магазин — сравнивать цены не с чем.`
+          : scope
+            ? `Попробуйте изменить запрос или сбросить фильтры. Учитываются только ваши магазины — их можно изменить в <a href="/settings#stores" data-link>настройках</a>.${elsewhere}`
+            : `Попробуйте изменить запрос или сбросить фильтры.${elsewhere}`;
+      grid.outerHTML = `<div class="empty" id="results"><div class="empty__title">${noData ? 'Пока пусто' : 'Ничего не найдено'}</div><p>${hint}</p></div>`;
       more.innerHTML = '';
       return;
     }
@@ -780,6 +881,7 @@ async function viewCatalog() {
 const MATCH_TEXT = {
   barcode: 'Совпадение подтверждено штрихкодом',
   auto: 'Совпадение по названию, бренду и объёму',
+  model: 'Совпадение по модели: бренд, модель, память и цвет',
   manual: 'Совпадение проверено вручную',
 };
 
@@ -788,6 +890,9 @@ async function viewProduct(id) {
   const [p, meta] = await Promise.all([api(`/api/products/${id}`), getMeta()]);
   if (p.merged_into) return navigate(`/product/${p.merged_into}`, { replace: true });
   document.title = `${p.name} — цены в магазинах — Ценомер`;
+  const seg = SEGMENTS[p.segment] ? p.segment : 'grocery';
+  state.segment = seg;  // поиск в шапке ищет в разделе этого товара
+  syncHeaderSearch();
 
   const active = p.offers.filter((o) => o.price != null);
   const avail = active.filter((o) => o.is_available !== false);
@@ -806,13 +911,15 @@ async function viewProduct(id) {
   if (avail.length >= 2 && p.savings_abs > 0) {
     verdict = { cls: '', title: `Дешевле в ${storeName(p.best_store)} на ${money(p.savings_abs)}`, sub: `Экономия ${pct(p.savings_pct)} по сравнению с ${worst.store_name} (${worst.link && worst.link.kind === 'variants' && worst.link.count > 1 ? 'от ' : ''}${money(worst.price)}).${linkNote}` };
   } else if (avail.length >= 2) {
-    verdict = { cls: '', title: 'Цена одинаковая в обоих магазинах', sub: `${money(p.best_price)} в ${avail.map((o) => o.store_name).join(' и ')}.${linkNote}` };
+    verdict = { cls: '', title: `Цена одинаковая ${avail.length === 2 ? 'в обоих магазинах' : 'во всех магазинах'}`, sub: `${money(p.best_price)} в ${listText(avail.map((o) => o.store_name))}.${linkNote}` };
   } else if (active.length >= 1) {
     const o = best || active[0];
     const gone = all.filter((x) => !x.is_active && x.store !== o.store);
-    const others = meta.stores.filter((s) => s.code !== o.store && !gone.some((g) => g.store === s.code));
+    // сравниваются только магазины того же раздела: продукты — с продуктовыми, техника — с техникой
+    const others = kindStores(meta.stores, seg).filter((s) => s.code !== o.store && !gone.some((g) => g.store === s.code));
     let sub = '';
     if (gone.length) sub = `В ${gone[0].store_name} последняя известная цена — ${money(gone[0].price)} (до ${dateShort(gone[0].disappeared_at || gone[0].last_checked_at)}); сейчас товара нет в публикуемом ассортименте.`;
+    else if (others.length && seg === 'tech') sub = `Такой же модели в ${others.map((s) => s.name).join(', ')} не найдено. Одним товаром считаются только совпадающие модель, память и цвет — похожие модели не объединяются.`;
     else if (others.length) sub = `Такой же товар в ${others.map((s) => s.name).join(', ')} не найден.${others.some((s) => s.code === 'magnum') ? ' Magnum публикует только акционные товары.' : ''}${others.some((s) => s.code === 'astore') ? ' A-Store публикует только каталог акций.' : ''}`;
     verdict = { cls: 'verdict--neutral', title: `Сейчас продаётся в ${o.store_name} за ${money(o.price)}`, sub };
   } else {
@@ -900,8 +1007,8 @@ async function viewProduct(id) {
   const hs = p.history_stats || {};
   app.innerHTML = `
     <div class="page"><div class="container">
-      <nav class="crumbs" aria-label="Навигация"><a href="/" data-link>Главная</a><span>/</span><a href="/catalog" data-link>Каталог</a>
-        ${p.category ? `<span>/</span><a href="/catalog?category=${p.category.slug}" data-link>${esc(p.category.name)}</a>` : ''}</nav>
+      <nav class="crumbs" aria-label="Навигация"><a href="/" data-link>Главная</a><span>/</span><a href="${SEGMENTS[seg].path}" data-link>${esc(SEGMENTS[seg].catalog)}</a>
+        ${p.category ? `<span>/</span><a href="${SEGMENTS[seg].path}?category=${p.category.slug}" data-link>${esc(p.category.name)}</a>` : ''}</nav>
       <div class="pp">
         <div class="pp__media">${p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.name)}" referrerpolicy="no-referrer">` : '<span class="noimg">Нет фото</span>'}</div>
         <div>
@@ -1028,7 +1135,8 @@ async function loadSimilar(p) {
   let d;
   try { d = await api(`/api/products/${p.id}/similar`); } catch { return; }
   if (!box.isConnected) return;
-  const by = d.has_composition ? 'виду товара, фасовке, жирности, бренду и составу' : 'виду товара, фасовке, жирности и бренду';
+  const by = p.segment === 'tech' ? 'категории и словам названия'
+    : d.has_composition ? 'виду товара, фасовке, жирности, бренду и составу' : 'виду товара, фасовке, жирности и бренду';
   const subs = d.substitutes.length ? `
     <section class="section" id="pp-subs">
       <div class="section__head"><div><h2 class="section__title">${icons.swap}Замена бренда</h2>

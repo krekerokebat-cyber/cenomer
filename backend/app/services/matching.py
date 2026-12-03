@@ -10,6 +10,10 @@
 3. Спорные случаи (товар «в ассортименте», неизвестный бренд, несколько равных кандидатов)
    не объединяются, а попадают в список предложений для проверки администратором.
 4. Ручные решения администратора (match_locked и запреты MatchBlock) имеют приоритет.
+
+Так сопоставляются продукты. Техника (магазины с Store.kind = "tech") сопоставляется только между
+магазинами техники и по модели — бренд, модель, память, цвет, код модели (см. techmatch.py);
+продукты и техника никогда не попадают в одну карточку.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from difflib import SequenceMatcher
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, load_only
 
+from .. import techmatch
 from ..models import MatchBlock, MatchSuggestion, Product, Store, StoreProduct
 from ..normalize import (
     Parsed,
@@ -197,6 +202,7 @@ class MatchStats:
     groups_multi: int = 0
     barcode_links: int = 0
     auto_links: int = 0
+    model_links: int = 0  # техника: совпадение модели (techmatch.py)
     manual_groups: int = 0
     suggestions: int = 0
     moved: int = 0
@@ -211,7 +217,9 @@ def run_matching(session: Session) -> MatchStats:
     stats.offers = len(sps)
     if not sps:
         return stats
-    codes = {s.id: s.code for s in session.scalars(select(Store))}
+    store_rows = list(session.scalars(select(Store)))
+    codes = {s.id: s.code for s in store_rows}
+    tech_stores = {s.id for s in store_rows if s.kind == "tech"}
     by_id = {sp.id: sp for sp in sps}
 
     # Ненадёжные штрихкоды: один код у нескольких товаров одного магазина
@@ -239,12 +247,16 @@ def run_matching(session: Session) -> MatchStats:
         if len(members) > 1:
             stats.manual_groups += 1
 
+    # Техника (раздел «Техника») сопоставляется только между магазинами техники и по модели
+    # (techmatch.py), продукты — только между продуктовыми магазинами по штрихкоду и названию
+    tech_ids = {i for i, it in items.items() if it.store_id in tech_stores}
+
     # 2) Кандидаты: по штрихкоду и по размеру
     candidates: set[tuple[int, int]] = set()
     by_bc: dict[str, list[int]] = defaultdict(list)
     by_size: dict[tuple, list[int]] = defaultdict(list)
     for i, it in items.items():
-        if i in locked or it.sp.is_markdown:
+        if i in locked or it.sp.is_markdown or i in tech_ids:
             continue
         if it.barcode:
             by_bc[it.barcode].append(i)
@@ -275,6 +287,11 @@ def run_matching(session: Session) -> MatchStats:
         if res is None or res[0] < SUGGEST_THRESHOLD:
             continue
         edges.append((res[0], x, y, res[1], res[2]))
+    tech_offers = {i: (items[i].store_id, items[i].sp.name, items[i].sp.brand) for i in tech_ids
+                   if i not in locked and not items[i].sp.is_markdown}
+    for x, y, reason in techmatch.model_pairs(tech_offers):
+        if (x, y) not in blocks:
+            edges.append((1.0, x, y, "model", reason))
 
     # Неоднозначность: у товара несколько почти равных кандидатов из одного магазина
     best_for: dict[tuple[int, int], list[float]] = defaultdict(list)
@@ -297,7 +314,7 @@ def run_matching(session: Session) -> MatchStats:
     link_info: dict[int, tuple[str, float]] = {}
     pending_suggestions: list[tuple[float, int, int, str]] = []
     for score, x, y, method, reason in edges:
-        auto_ok = method == "barcode" or (score >= AUTO_THRESHOLD and not ambiguous(score, x, y))
+        auto_ok = method in ("barcode", "model") or (score >= AUTO_THRESHOLD and not ambiguous(score, x, y))
         if auto_ok and dsu.can_union(x, y, blocks):
             dsu.union(x, y)
             for i in (x, y):
@@ -306,6 +323,8 @@ def run_matching(session: Session) -> MatchStats:
                     link_info[i] = (method, score)
             if method == "barcode":
                 stats.barcode_links += 1
+            elif method == "model":
+                stats.model_links += 1
             else:
                 stats.auto_links += 1
         elif dsu.find(x) != dsu.find(y):
@@ -344,7 +363,7 @@ def run_matching(session: Session) -> MatchStats:
             _assign(members, p.id, by_id, items, link_info, touched, orphan_check, stats)
 
     # Акции «в ассортименте» ↔ конкретные варианты других магазинов (после того, как карточки определены)
-    touched |= assortment.sync_links(session, items, _brands)
+    touched |= assortment.sync_links(session, {i: it for i, it in items.items() if i not in tech_ids}, _brands)
 
     # Карточки, оставшиеся без предложений, — помечаем объединёнными (для переадресации старых ссылок)
     if orphan_check:

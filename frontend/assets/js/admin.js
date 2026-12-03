@@ -224,7 +224,7 @@ async function viewOverview(box) {
       <div class="box">
         <div class="box__head"><h2 class="box__title">Парсеры</h2><a class="link-more" href="#stores">Управление ${icons.arrow}</a></div>
         <table class="table"><thead><tr><th>Магазин</th><th>Статус</th><th>Последний успех</th><th class="r">Цен</th></tr></thead><tbody>
-        ${d.stores.map((s) => `<tr><td><span class="store-tag"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>${s.is_enabled ? '' : '<span class="sub">выключен</span>'}</td>
+        ${d.stores.map((s) => `<tr><td><span class="store-tag"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>${s.kind === 'tech' ? '<span class="sub">техника</span>' : ''}${s.is_enabled ? '' : '<span class="sub">выключен</span>'}</td>
           <td>${statusBadge(s.current_run ? s.current_run.status : s.last_status)}</td>
           <td class="num">${s.last_success_at ? esc(dateTime(s.last_success_at)) : '—'}<span class="sub">${s.last_success_at ? esc(relTime(s.last_success_at)) : ''}</span></td>
           <td class="r num">${num(s.offers_active)}</td></tr>`).join('')}
@@ -324,7 +324,7 @@ function storeBox(s, d) {
     <section class="box" id="store-${s.code}">
       <div class="box__head">
         <div class="store-box__head"><div class="store-box__mark" style="background:${esc(s.color)}">${esc(s.name[0])}</div>
-          <div><div class="store-box__title">${esc(s.name)}</div><div class="faint" style="font-size:12.5px">${s.is_enabled ? `автосбор каждые ${num(s.interval_minutes)} мин` : 'автосбор выключен'}</div></div></div>
+          <div><div class="store-box__title">${esc(s.name)}${s.kind === 'tech' ? ' <span class="badge badge--muted">техника</span>' : ''}</div><div class="faint" style="font-size:12.5px">${s.is_enabled ? `автосбор каждые ${num(s.interval_minutes)} мин` : 'автосбор выключен'}</div></div></div>
         ${statusBadge(run ? run.status : s.last_status)}
       </div>
       <div class="kv">
@@ -574,7 +574,7 @@ async function viewProducts(box) {
     for (const k of ['q', 'store', 'matched', 'active']) if (f[k]) qs.set(k, f[k]);
     const res = await adminApi(`/api/admin/offers?${qs}`);
     const tb = box.querySelector('#offers-table');
-    const MM = { barcode: 'штрихкод', auto: 'авто', manual: 'вручную' };
+    const MM = { barcode: 'штрихкод', auto: 'авто', model: 'модель', manual: 'вручную' };
     if (!res.items.length) {
       tb.innerHTML = '<div class="empty"><div class="empty__title">Ничего не найдено</div><p>Измените запрос или фильтры.</p></div>';
     } else {
@@ -931,7 +931,7 @@ async function openProduct(pid, onChange) {
     dr.innerHTML = `<div class="error-box">${esc(e.message)}</div>`;
     return;
   }
-  const MM = { barcode: 'по штрихкоду', auto: 'автоматически по названию', manual: 'вручную' };
+  const MM = { barcode: 'по штрихкоду', auto: 'автоматически по названию', model: 'по модели (техника)', manual: 'вручную' };
   dr.innerHTML = `
     <div class="drawer__head">
       <div><div class="faint" style="font-size:12.5px">Карточка #${p.id}${p.merged_into_id ? ` · объединена в #${p.merged_into_id}` : ''}</div><h2 class="drawer__title">${esc(p.name)}</h2></div>

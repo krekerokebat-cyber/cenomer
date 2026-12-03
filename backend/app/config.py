@@ -78,6 +78,10 @@ class Settings:
     arbuz_interval_min: int = field(default_factory=lambda: _int("ARBUZ_INTERVAL_MIN", 120))
     # Каталог акций A-Store меняется раз в две недели — чаще двух раз в сутки собирать незачем
     astore_interval_min: int = field(default_factory=lambda: _int("ASTORE_INTERVAL_MIN", 720))
+    # Магазины техники (раздел «Техника»): цены меняются редко, страницы каталогов тяжёлые —
+    # раз в сутки достаточно; пауза между запросами к одному сайту — не меньше 3 секунд
+    tech_interval_min: int = field(default_factory=lambda: _int("TECH_INTERVAL_MIN", 1440))
+    tech_request_delay: float = field(default_factory=lambda: max(3.0, _float("TECH_REQUEST_DELAY", 3.0)))
     magnum_request_delay: float = field(default_factory=lambda: _float("MAGNUM_REQUEST_DELAY", 1.0))
     arbuz_request_delay: float = field(default_factory=lambda: _float("ARBUZ_REQUEST_DELAY", 2.0))
     arbuz_max_pages_per_category: int = field(default_factory=lambda: _int("ARBUZ_MAX_PAGES_PER_CATEGORY", 150))
@@ -119,5 +123,9 @@ class Settings:
 settings = Settings()
 
 # Минимальные интервалы, чтобы не перегружать магазины даже при ошибке в настройках.
-MIN_INTERVAL_MIN = {"magnum": 10, "arbuz": 30, "astore": 60}
+MIN_INTERVAL_MIN = {"magnum": 10, "arbuz": 30, "astore": 60,
+                    "technodom": 360, "sulpak": 360, "whitewind": 360, "evrika": 360}
 DEFAULT_MIN_INTERVAL = 15
+# Магазин техники после неудачного сбора (например, сайт показал проверку «вы не робот»)
+# повторяется не раньше чем через 3 часа: часто стучаться в закрытый сайт нельзя
+TECH_RETRY_AFTER_FAILURE_MIN = 180

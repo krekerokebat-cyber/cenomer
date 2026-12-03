@@ -71,8 +71,10 @@ class BaseScraper(ABC):
     name: str = ""
     base_url: str = ""
     color: str = "#888888"
+    kind: str = "grocery"  # раздел сайта: grocery — продукты, tech — техника (см. Store.kind)
     default_interval_min: int = 60
     request_delay: float = 1.0
+    retry_forbidden: bool = True  # повторять ли запрос после ответа 403
 
     def __init__(self, ctx: ScrapeContext) -> None:
         self.ctx = ctx
@@ -83,6 +85,7 @@ class BaseScraper(ABC):
             retries=ctx.settings.http_retries,
             extra_headers=self.extra_headers(),
             on_retry=lambda url, msg: ctx.log("warning", f"Повтор запроса: {msg}", url),
+            retry_forbidden=self.retry_forbidden,
         )
 
     def extra_headers(self) -> dict:

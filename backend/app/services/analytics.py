@@ -10,6 +10,9 @@
 
 Тяжёлые подсчёты выполняет база (оконные функции, группировки), в приложение приходят
 только итоги — это экономит трафик с удалённой базой. Результат кэшируется на 20 минут.
+
+Аналитика — по продуктовым магазинам (Store.kind = grocery): цены техники другого порядка
+и исказили бы индексы и средние по рынку продуктов.
 """
 from __future__ import annotations
 
@@ -50,7 +53,7 @@ def overview(session: Session, days: int, now: datetime | None = None, use_cache
 
 def _build(session: Session, days: int, now: datetime) -> dict:
     since = now - timedelta(days=days)
-    stores = list(session.scalars(select(Store).order_by(Store.id)))
+    stores = list(session.scalars(select(Store).where(_grocery_store()).order_by(Store.id)))
     first_seen = dict(session.execute(
         select(StoreProduct.store_id, func.min(PriceHistory.recorded_at))
         .join(StoreProduct, StoreProduct.id == PriceHistory.store_product_id)
@@ -269,11 +272,16 @@ def _cost_index(session: Session, store_id: int, base: datetime, now: datetime) 
 
 # ---------------------------------------------------------------------------- проверка скидок
 
+def _grocery_store():
+    return or_(Store.kind.is_(None), Store.kind == "grocery")
+
+
 def _discount_summary(session: Session, now: datetime) -> dict:
     sp = StoreProduct
     ph = PriceHistory
     cond = and_(sp.is_active.is_(True), sp.price.is_not(None), sp.old_price.is_not(None),
-                sp.old_price > sp.price + EPS, sp.is_markdown.is_(False))
+                sp.old_price > sp.price + EPS, sp.is_markdown.is_(False),
+                sp.store_id.in_(select(Store.id).where(_grocery_store())))
     by_store: dict[int, dict] = {}
     for sid, n, avg in session.execute(select(sp.store_id, func.count(), func.avg(sp.discount_pct))
                                        .where(cond).group_by(sp.store_id)):

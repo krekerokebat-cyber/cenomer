@@ -7,12 +7,13 @@
   * конец акции — закрытая часть, у которой нет продолжения.
 Подсчёты выполняет база (подзапросы и группировки), в приложение приходят только итоги
 и одна страница архива — это экономит трафик с удалённой базой. Сводка кэшируется на 30 минут.
+Архив — по продуктовым магазинам (Store.kind = grocery), как и аналитика.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from ..models import DiscountEpisode, Product, Store, StoreProduct
@@ -61,6 +62,11 @@ def _r1(v) -> float | None:
     return round(float(v), 1) if v is not None else None
 
 
+def _grocery_ids():
+    """Продуктовые магазины: архив акций и сводка — только по ним (раздел «Техника» отдельно)."""
+    return select(Store.id).where(or_(Store.kind.is_(None), Store.kind == "grocery"))
+
+
 # ---------------------------------------------------------------------------- сводка по магазинам
 
 def summary(session: Session, days: int, now: datetime | None = None, use_cache: bool = True) -> dict:
@@ -79,7 +85,7 @@ def _summary(session: Session, days: int, now: datetime) -> dict:
     first = dict(session.execute(select(sp.store_id, func.min(DE.started_at))
                                  .join(sp, sp.id == DE.store_product_id).group_by(sp.store_id)).all())
     out = []
-    for st in session.scalars(select(Store).order_by(Store.id)):
+    for st in session.scalars(select(Store).where(Store.id.in_(_grocery_ids())).order_by(Store.id)):
         f = first.get(st.id)
         if f is None:
             out.append({"code": st.code, "name": st.name, "color": st.color, "observed_since": None})
@@ -122,9 +128,10 @@ def _summary(session: Session, days: int, now: datetime) -> dict:
 
 def _top_repeated(session: Session, since: datetime, limit: int = 10) -> list[dict]:
     sp = StoreProduct
+    grocery = select(sp.id).where(sp.store_id.in_(_grocery_ids()))
     rows = session.execute(
         select(DE.store_product_id, func.count().label("n"), func.min(DE.started_at), func.max(DE.started_at))
-        .where(_is_start(), DE.started_at >= since).group_by(DE.store_product_id)
+        .where(_is_start(), DE.started_at >= since, DE.store_product_id.in_(grocery)).group_by(DE.store_product_id)
         .having(func.count() >= 2).order_by(func.count().desc(), DE.store_product_id).limit(limit)).all()
     if not rows:
         return []
@@ -148,7 +155,7 @@ def archive(session: Session, store: str | None = None, category_id: int | None 
             product_ids_cond=None, page: int = 1, page_size: int = 30) -> dict:
     sp = StoreProduct
     q = (select(DE.id).join(sp, sp.id == DE.store_product_id).outerjoin(Product, Product.id == sp.product_id)
-         .where(_is_end()))
+         .where(_is_end(), sp.store_id.in_(_grocery_ids())))
     if store:
         q = q.join(Store, Store.id == sp.store_id).where(Store.code == store)
     if category_id is not None:

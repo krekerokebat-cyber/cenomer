@@ -48,7 +48,15 @@ export function applyAccess(p = prefs()) {
   if (p.lessMotion) root.dataset.motion = 'reduce'; else delete root.dataset.motion;
 }
 
-// «Мои магазины»: коды выбранных магазинов или null, если выбраны все (или выбор устарел)
+// Разделы сайта: продукты и техника. У магазина — kind, у категории — segment.
+// «Мои магазины» выбираются в каждом разделе отдельно: scopeCodes вызывается для магазинов
+// одного раздела (kindStores), и выбор среди продуктовых не скрывает технику, и наоборот.
+export const KINDS = [['grocery', 'Продукты'], ['tech', 'Техника']];
+export const kindOf = (s) => (s && s.kind) || 'grocery';
+export const kindStores = (stores, kind) => (stores || []).filter((s) => kindOf(s) === kind);
+
+// «Мои магазины»: коды выбранных магазинов или null, если выбраны все (или выбор устарел).
+// stores — магазины одного раздела; если в разделе не отмечен ни один, ограничения нет.
 export function scopeCodes(stores, p = prefs()) {
   if (!p.stores || !stores || !stores.length) return null;
   const known = stores.map((s) => s.code);
@@ -165,27 +173,46 @@ function readingPanelHTML(p) {
     </section>`;
 }
 
+// Группы «Моих магазинов» по разделам (пустые разделы не показываются)
+function storeGroups(stores) {
+  return KINDS.map(([kind, title]) => ({ kind, title, stores: kindStores(stores, kind) })).filter((g) => g.stores.length);
+}
+
 function storesHint(stores, p) {
-  const codes = scopeCodes(stores, p);
-  if (!codes) return { text: 'Выбраны все магазины.', warn: false };
-  const names = stores.filter((s) => codes.includes(s.code)).map((s) => s.name).join(', ');
-  return codes.length === 1
-    ? { text: `Только ${names}. В разделе «Сравнение» сравнивать будет не с чем — для него нужно хотя бы два магазина.`, warn: true }
-    : { text: `Только ${names}.`, warn: false };
+  const groups = storeGroups(stores);
+  const parts = [];
+  let warn = false;
+  for (const g of groups) {
+    const codes = scopeCodes(g.stores, p);
+    const prefix = groups.length > 1 ? `${g.title}: ` : '';
+    if (!codes) { parts.push(`${prefix}${groups.length > 1 ? 'все магазины' : 'Выбраны все магазины'}.`); continue; }
+    const names = g.stores.filter((s) => codes.includes(s.code)).map((s) => s.name).join(', ');
+    parts.push(`${prefix}${groups.length > 1 ? 'только' : 'Только'} ${names}.`);
+    if (codes.length === 1) warn = true;
+  }
+  if (warn) parts.push('Где выбран один магазин, в разделе «Сравнение» сравнивать будет не с чем — для него нужно хотя бы два магазина.');
+  return { text: parts.join(' '), warn };
 }
 
 function storesPanelHTML(stores, p) {
-  const codes = scopeCodes(stores, p);
   const hint = storesHint(stores, p);
+  const groups = storeGroups(stores);
   return `
     <section class="card panel acc-panel" id="stores">
       <h2 class="panel__title">Мои магазины</h2>
       <div data-scope-note>${scopeNoteHTML('account')}</div>
-      <p class="muted">Каталог, сравнение, подборки на главной и корзина учитывают только отмеченные магазины: цены остальных скрываются, а товары, которые есть только в них, не показываются. На странице товара по-прежнему видны цены всех магазинов.</p>
-      <div class="pref-stores">${stores.map((s) => `
-        <label class="check"><input type="checkbox" data-pref="store" value="${esc(s.code)}" ${!codes || codes.includes(s.code) ? 'checked' : ''}>
-          <span class="store-tag" style="color:inherit"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>
-          <small class="faint num">${num(s.active_offers)}</small></label>`).join('')}</div>
+      <p class="muted">Каталог, сравнение, подборки на главной и корзина учитывают только отмеченные магазины: цены остальных скрываются, а товары, которые есть только в них, не показываются. На странице товара по-прежнему видны цены всех магазинов.${groups.length > 1 ? ' Магазины продуктов и техники выбираются отдельно.' : ''}</p>
+      ${groups.map((g) => {
+        const codes = scopeCodes(g.stores, p);
+        return `
+        <div class="pref-group">
+          ${groups.length > 1 ? `<h3 class="filter__title">${esc(g.title)}</h3>` : ''}
+          <div class="pref-stores">${g.stores.map((s) => `
+            <label class="check"><input type="checkbox" data-pref="store" data-kind="${g.kind}" value="${esc(s.code)}" ${!codes || codes.includes(s.code) ? 'checked' : ''}>
+              <span class="store-tag" style="color:inherit"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</span>
+              <small class="faint num">${num(s.active_offers)}</small></label>`).join('')}</div>
+        </div>`;
+      }).join('')}
       <p class="pref-hint ${hint.warn ? 'is-warn' : 'faint'}" id="stores-hint" aria-live="polite">${esc(hint.text)}</p>
     </section>`;
 }
@@ -210,10 +237,10 @@ function catalogPanelHTML(p) {
 function bindPrefs(root, stores) {
   const sync = () => {
     const p = prefs();
-    const codes = scopeCodes(stores, p);
+    const codes = Object.fromEntries(KINDS.map(([kind]) => [kind, scopeCodes(kindStores(stores, kind), p)]));
     root.querySelectorAll('[data-pref]').forEach((el) => {
       const k = el.dataset.pref;
-      if (k === 'store') el.checked = !codes || codes.includes(el.value);
+      if (k === 'store') { const c = codes[el.dataset.kind || 'grocery']; el.checked = !c || c.includes(el.value); }
       else if (k === 'sort') el.value = p.sort;
       else el.checked = !!p[k];
     });
@@ -234,10 +261,14 @@ function bindPrefs(root, stores) {
     const k = el.dataset.pref;
     if (k === 'store') {
       const chosen = [...root.querySelectorAll('[data-pref="store"]:checked')].map((x) => x.value);
-      if (!chosen.length) {  // хотя бы один магазин должен остаться
+      const kind = el.dataset.kind || 'grocery';
+      if (!root.querySelector(`[data-pref="store"][data-kind="${kind}"]:checked`)) {  // в каждом разделе хотя бы один магазин
         el.checked = true;
         const hintBox = root.querySelector('#stores-hint');
-        if (hintBox) { hintBox.textContent = 'Нужен хотя бы один магазин.'; hintBox.className = 'pref-hint is-warn'; }
+        if (hintBox) {
+          hintBox.textContent = storeGroups(stores).length > 1 ? 'В каждом разделе нужен хотя бы один магазин.' : 'Нужен хотя бы один магазин.';
+          hintBox.className = 'pref-hint is-warn';
+        }
         return;
       }
       setPrefs({ stores: chosen.length === stores.length ? null : chosen });

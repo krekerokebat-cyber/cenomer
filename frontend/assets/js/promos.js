@@ -1,5 +1,6 @@
 // Архив акций: завершившиеся скидки и как часто магазины повторяют акции (данные — /api/promos/*).
 import { api, esc, money, pct, num, dateShort, dateYear, plural, debounce, icons } from './lib.js';
+import { kindStores } from './settings.js';
 
 const PERIODS = [[30, '30 дней'], [90, '90 дней'], [365, 'Год']];
 const days = (v) => (v == null ? '—' : `${num(v)} ${plural(Math.round(v * 10) % 10 ? 2 : Math.round(v), 'день', 'дня', 'дней')}`);
@@ -59,11 +60,12 @@ function archiveRow(it) {
 export async function viewPromos(ctx) {
   document.title = 'Архив акций — Ценомер';
   const meta = await ctx.getMeta();
+  const stores = kindStores(meta.stores, 'grocery');  // архив акций — только продуктовые магазины
   const qs = new URLSearchParams(location.search);
   let period = Number(qs.get('days')) || 90;
   if (!PERIODS.some(([d]) => d === period)) period = 90;
   let store = qs.get('store') || '';
-  if (store && !meta.stores.some((s) => s.code === store)) store = '';
+  if (store && !stores.some((s) => s.code === store)) store = '';
   let q = qs.get('q') || '';
 
   ctx.app.innerHTML = `
@@ -73,7 +75,7 @@ export async function viewPromos(ctx) {
           <div class="results__count">Завершившиеся скидки: как часто магазины проводят акции и повторяют их на те же товары</div></div>
         <div class="tabs" id="p-period" role="tablist">${PERIODS.map(([d, l]) => `<button type="button" data-days="${d}" class="${d === period ? 'is-active' : ''}">${l}</button>`).join('')}</div>
       </div>
-      <div class="pstats" id="p-stats">${meta.stores.map(() => '<div class="skeleton" style="height:250px"></div>').join('')}</div>
+      <div class="pstats" id="p-stats">${stores.map(() => '<div class="skeleton" style="height:250px"></div>').join('')}</div>
       <p class="chart-note" id="p-note"></p>
 
       <section class="section" id="p-top-wrap" hidden>
@@ -90,7 +92,7 @@ export async function viewPromos(ctx) {
         <div class="archive-tools">
           <div class="chips" id="p-stores">
             <button type="button" class="chip ${store ? '' : 'is-active'}" data-store="">Все магазины</button>
-            ${meta.stores.map((s) => `<button type="button" class="chip ${store === s.code ? 'is-active' : ''}" data-store="${esc(s.code)}"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</button>`).join('')}
+            ${stores.map((s) => `<button type="button" class="chip ${store === s.code ? 'is-active' : ''}" data-store="${esc(s.code)}"><i class="store-dot" style="background:${esc(s.color)}"></i>${esc(s.name)}</button>`).join('')}
           </div>
           <label class="search__box archive-search">${icons.search}<input type="search" id="p-q" maxlength="100" placeholder="Найти товар в архиве" aria-label="Поиск в архиве акций" value="${esc(q)}"></label>
         </div>

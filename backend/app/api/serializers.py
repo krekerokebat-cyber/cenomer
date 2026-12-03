@@ -101,6 +101,7 @@ def product_card(p: Product, offers: list[StoreProduct], ctx: Ctx, extras: list[
         "size_text": p.size_text,
         "image_url": p.image_url,
         "category": {"slug": cat.slug, "name": cat.name} if cat else None,
+        "segment": (cat.segment if cat else None) or "grocery",  # раздел сайта: grocery | tech
         "best_price": r(p.best_price),
         "max_price": r(p.max_price),
         "best_store": ctx.store_code(p.best_store_id),

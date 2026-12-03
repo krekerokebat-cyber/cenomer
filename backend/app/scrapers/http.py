@@ -15,6 +15,22 @@ class ScrapeError(Exception):
     pass
 
 
+class BlockedError(ScrapeError):
+    """Сайт ответил проверкой «вы не робот» (Cloudflare и т. п.) или запретом доступа.
+    Такие проверки не обходятся: сбор магазина останавливается до следующего запуска."""
+
+
+# Признаки страницы проверки вместо содержимого. Скрипт «challenge-platform» Cloudflare вставляет
+# и в обычные страницы, поэтому он признаком не считается — только сама страница проверки.
+_CHALLENGE_MARKERS = ("cf_chl_opt", "<title>Just a moment...</title>", "Attention Required! | Cloudflare",
+                      "captcha-delivery.com", "<title>Проверка браузера", "<title>DDoS-Guard")
+
+
+def looks_like_challenge(text: str) -> bool:
+    head = text[:30000]
+    return any(m in head for m in _CHALLENGE_MARKERS)
+
+
 class HttpClient:
     def __init__(
         self,
@@ -25,6 +41,7 @@ class HttpClient:
         retries: int,
         extra_headers: dict | None = None,
         on_retry: Callable[[str, str], None] | None = None,
+        retry_forbidden: bool = True,
     ) -> None:
         headers = {
             "User-Agent": user_agent,
@@ -36,6 +53,7 @@ class HttpClient:
         self.min_delay = max(0.0, min_delay)
         self.retries = max(0, retries)
         self.on_retry = on_retry
+        self.retry_forbidden = retry_forbidden
         self._last = 0.0
         self._lock = threading.Lock()
         self.requests_made = 0
@@ -58,6 +76,10 @@ class HttpClient:
                 last_err = f"{type(exc).__name__}: {exc}"
                 self._backoff(attempt, url, last_err)
                 continue
+            if not self.retry_forbidden and (resp.status_code == 403 or (
+                    resp.status_code in (429, 503) and looks_like_challenge(resp.text))):
+                kind = "проверку «вы не робот»" if looks_like_challenge(resp.text) else "запрет доступа"
+                raise BlockedError(f"HTTP {resp.status_code}: сайт показал {kind} для {url}")
             if resp.status_code in RETRY_STATUSES or resp.status_code == 403:
                 last_err = f"HTTP {resp.status_code}"
                 retry_after = resp.headers.get("Retry-After")

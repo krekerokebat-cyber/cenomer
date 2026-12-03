@@ -54,14 +54,16 @@ def cmd_rematch() -> int:
 
 def cmd_recategorize() -> int:
     """Пересчитать единые категории по сохранённым категориям магазинов (после правки правил)."""
-    from .categories import category_ids_by_slug, map_category_slug
+    from .categories import OTHER_SLUG, category_ids_by_slug, map_category_slug
     from .services import products as product_service
 
     changed = 0
     with session_scope() as s:
         ids = category_ids_by_slug(s)
+        kinds = {st.id: st.kind or "grocery" for st in s.scalars(select(Store))}
         for sp in s.scalars(select(StoreProduct)):
-            new_id = ids.get(map_category_slug(sp.category_raw)) or ids.get("other")
+            seg = kinds.get(sp.store_id, "grocery")
+            new_id = ids.get(map_category_slug(sp.category_raw, seg)) or ids.get(OTHER_SLUG.get(seg, "other"))
             if sp.category_id != new_id:
                 sp.category_id = new_id
                 changed += 1
