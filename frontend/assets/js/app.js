@@ -79,9 +79,9 @@ function renderBasketCount() {
 }
 
 // ------------------------------------------------------------------ нижнее меню на телефоне
-// Главные разделы всегда под пальцем: Каталог (продукты, переключатель «Продукты | Техника» над списком),
-// Техника, Скидки, Корзина; остальное, в том числе «Сравнение», — в «Ещё».
-const MORE_KEYS = ['compare', 'promos', 'analytics', 'settings', 'account'];
+// Главные разделы всегда под пальцем: Каталог (продукты и техника — переключатель «Продукты | Техника»
+// над списком), Сравнение, Скидки, Корзина; остальное — в «Ещё».
+const MORE_KEYS = ['promos', 'analytics', 'settings', 'account'];
 
 function moreHTML() {
   const key = navKey();
@@ -89,7 +89,6 @@ function moreHTML() {
     <a class="more__link ${key === k ? 'is-active' : ''}" href="${href}" data-link ${key === k ? 'aria-current="page"' : ''}>
       ${icon}<span class="more__text"><b>${title}</b><small>${sub}</small></span></a>`;
   const rows = [
-    link('/catalog?compare=1&amp;sort=savings', 'compare', icons.scale, 'Сравнение', 'Одинаковые продукты в разных магазинах'),
     link('/promos', 'promos', icons.archive, 'Архив акций', 'Как часто магазины повторяют скидки'),
     link('/analytics', 'analytics', icons.chart, 'Аналитика', 'Кто чаще снижает цены и что дорожает'),
     auth.user
@@ -107,7 +106,7 @@ function mountTabbar() {
   bar.setAttribute('aria-label', 'Разделы');
   bar.innerHTML = `
     <a class="tabbar__item" href="/catalog" data-link data-nav="catalog">${icons.grid}<span>Каталог</span></a>
-    <a class="tabbar__item" href="/tech" data-link data-nav="tech">${icons.device}<span>Техника</span></a>
+    <a class="tabbar__item" href="/catalog?compare=1&amp;sort=savings" data-link data-nav="compare">${icons.scale}<span>Сравнение</span></a>
     <a class="tabbar__item" href="/catalog?sort=discount&amp;min_discount=1" data-link data-nav="discounts">${icons.percent}<span>Скидки</span></a>
     <a class="tabbar__item" href="/basket" data-link data-nav="basket">${icons.cart}<span>Корзина</span><b class="nav__count tabbar__count num" data-basket-count hidden></b></a>
     <button class="tabbar__item" type="button" id="tabbar-more" aria-expanded="false" aria-controls="more-sheet">${icons.more}<span>Ещё</span></button>`;
@@ -203,6 +202,21 @@ function renderHeaderMeta() {
 }
 
 // ------------------------------------------------------------------ роутер
+// Позицию прокрутки при переходах задаём сами: браузерное восстановление срабатывает,
+// пока новая страница ещё не загрузилась, и на телефоне оставляло её внизу.
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+// Наверх — мгновенно. В CSS включена плавная прокрутка (для якорей), и при смене страницы
+// window.scrollTo(0, 0) шёл анимацией: страница тут же становилась короче (заготовка),
+// анимация на телефоне прерывалась касанием или медленным ответом — и товар открывался внизу.
+function scrollTopNow() {
+  const root = document.documentElement;
+  root.style.scrollBehavior = 'auto';
+  void getComputedStyle(root).scrollBehavior;  // применить стиль до прокрутки
+  window.scrollTo(0, 0);
+  root.style.scrollBehavior = '';
+}
+
 function navigate(url, { replace = false } = {}) {
   if (replace) history.replaceState({}, '', url);
   else history.pushState({}, '', url);
@@ -233,7 +247,7 @@ function navKey() {
   const p = location.pathname;
   const qs = new URLSearchParams(location.search);
   if (p === '/catalog') return qs.get('compare') ? 'compare' : qs.get('sort') === 'discount' ? 'discounts' : 'catalog';
-  if (p === '/tech') return 'tech';
+  if (p === '/tech') return 'catalog';  // техника — часть каталога (переключатель «Продукты | Техника»)
   if (p === '/analytics') return 'analytics';
   if (p === '/basket') return 'basket';
   if (p === '/promos') return 'promos';
@@ -257,7 +271,7 @@ async function route() {
   state.cleanup.forEach((f) => { try { f(); } catch { /* */ } });
   state.cleanup = [];
   const path = location.pathname;
-  if (state.lastPath !== path) window.scrollTo(0, 0);
+  if (state.lastPath !== path) scrollTopNow();
   state.lastPath = path;
   if (state.closeMore) state.closeMore();
   setNav();
