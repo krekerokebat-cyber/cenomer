@@ -420,6 +420,34 @@ class GuestEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class ProductStat(Base):
+    """Накопительные счётчики товара для админ-панели: открытия карточки на сайте (клики по товару
+    в каталоге, поиске, на главной) и переходы на сайт магазина. Хранятся бессрочно: журнал действий
+    (UserEvent, GuestEvent) удаляется через год, а эти строки не удаляются никогда. Внешнего ключа
+    нет намеренно — счётчик переживает объединение или удаление карточки; name — последнее название."""
+
+    __tablename__ = "product_stats"
+
+    product_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    name: Mapped[str | None] = mapped_column(String(500))
+    card_clicks: Mapped[int] = mapped_column(Integer, default=0)
+    store_clicks: Mapped[int] = mapped_column(Integer, default=0)
+    first_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_card_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_store_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ProductStoreClick(Base):
+    """Переходы с карточки товара на сайт конкретного магазина (бессрочно, см. ProductStat)."""
+
+    __tablename__ = "product_store_clicks"
+
+    product_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    store_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    clicks: Mapped[int] = mapped_column(Integer, default=0)
+    last_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class AppSetting(Base):
     __tablename__ = "app_settings"
 

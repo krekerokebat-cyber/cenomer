@@ -209,6 +209,64 @@ def test_old_guest_data_is_pruned(db, products):
     assert list(db.scalars(select(GuestEvent.kind))) == ["visit"]
 
 
+def test_click_counters_are_permanent(make_client, db, products):
+    milk, kefir = products
+    g = make_client()
+    for _ in range(3):
+        ev(g, "view", product_id=milk)                          # повтор за 30 секунд — один клик
+    ev(g, "store_click", product_id=milk, store="arbuz")
+    ev(g, "store_click", product_id=milk, store="magnum")       # другой магазин — отдельный переход
+    ev(g, "store_click", product_id=milk, store="arbuz")        # повтор того же — не считается
+    ev(g, "basket_add", product_id=kefir)                       # корзина — не клик
+    u = make_client()
+    u.post("/api/auth/register", json={"email": "clicker@example.test", "password": "correct horse battery"},
+           headers=CSRF)
+    ev(u, "view", product_id=milk)
+    ev(u, "view", product_id=kefir)
+    ev(make_client(DNT="1"), "view", product_id=kefir)          # «не отслеживать» — не учитывается
+
+    # журнал действий старше года удаляется, а счётчики остаются
+    users.prune_events(db, utcnow() + timedelta(days=400))
+    db.commit()
+    assert count(db, GuestEvent) == 0 and count(db, UserEvent) == 0
+
+    admin = make_client()
+    assert admin.get("/api/admin/clicks").status_code == 401
+    admin.post("/api/admin/login", json={"password": "test-admin-password"})
+    res = admin.get("/api/admin/clicks?only=clicked").json()
+    assert res["total"] == 2 and res["totals"]["card_clicks"] == 3 and res["totals"]["store_clicks"] == 2
+    top = res["items"][0]
+    assert top["id"] == milk and top["card_clicks"] == 2 and top["store_clicks"] == 2
+    assert {s["store"]: s["clicks"] for s in top["stores"]} == {"arbuz": 1, "magnum": 1}
+    assert {s["store"]: s["clicks"] for s in res["stores"]} == {"arbuz": 1, "magnum": 1}
+    k = admin.get("/api/admin/clicks?q=кефир&sort=store").json()["items"]
+    assert [(p["id"], p["card_clicks"], p["store_clicks"]) for p in k] == [(kefir, 1, 0)]
+    assert admin.get("/api/admin/clicks?segment=tech&only=clicked").json()["total"] == 0
+
+
+def test_click_counters_backfill_from_journal(db, products):
+    from app.models import AppSetting, ProductStat, ProductStoreClick
+    from app.services import clicks
+
+    milk, kefir = products
+    db.delete(db.get(AppSetting, clicks.BACKFILL_KEY))
+    now = utcnow()
+    v, _ = visitors.create(db, "testclient", now=now)
+    arbuz = db.scalar(select(Store.id).where(Store.code == "arbuz"))
+    visitors.log_guest_event(db, v, "view", product_id=milk, now=now - timedelta(days=3))
+    visitors.log_guest_event(db, v, "view", product_id=milk, now=now - timedelta(days=1))
+    visitors.log_guest_event(db, v, "store_click", product_id=milk, store_id=arbuz, now=now)
+    visitors.log_guest_event(db, v, "search", query="кефир", now=now)
+    db.commit()
+    assert clicks.backfill_once(db) == 1
+    assert clicks.backfill_once(db) == 0                          # повторно не выполняется
+    db.commit()
+    st = db.get(ProductStat, milk)
+    assert (st.card_clicks, st.store_clicks) == (2, 1) and st.name.startswith("Молоко")
+    assert db.get(ProductStoreClick, (milk, "arbuz")).clicks == 1
+    assert db.get(ProductStat, kefir) is None
+
+
 def test_device_detection():
     assert visitors.device_of(IPHONE) == "mobile"
     assert visitors.device_of("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36") == "mobile"

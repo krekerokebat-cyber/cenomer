@@ -103,7 +103,8 @@ export async function viewBasket(ctx) {
         : o.link.kind === 'variants'
           ? ` <small title="Самый дешёвый из вариантов того же бренда и фасовки">${o.link.count > 1 ? `из ${o.link.count} ${plural(o.link.count, 'варианта', 'вариантов', 'вариантов')}` : 'похожий вариант'}</small>`
           : ' <small title="Акция на несколько вкусов или видов — какие именно, магазин не указывает">в ассортименте</small>');
-      const offers = it.offers.map((o) => `<span class="bitem__offer ${o.store === it.best_store ? 'is-best' : ''}"><i class="store-dot" style="background:${esc(color(o.store))}"></i>${esc(storeName(o.store))} <b class="num">${money(o.price)}</b>${o.old_price ? ` <s class="num">${money(o.old_price)}</s>` : ''}${o.promo_ends ? ` <small>до ${esc(dateShort(o.promo_ends))}</small>` : ''}${tag(o)}</span>`).join('');
+      // при равной цене в нескольких магазинах выделяются все они
+      const offers = it.offers.map((o) => `<span class="bitem__offer ${it.best_price != null && Math.abs(o.price - it.best_price) < 0.005 ? 'is-best' : ''}"><i class="store-dot" style="background:${esc(color(o.store))}"></i>${esc(storeName(o.store))} <b class="num">${money(o.price)}</b>${o.old_price ? ` <s class="num">${money(o.old_price)}</s>` : ''}${o.promo_ends ? ` <small>до ${esc(dateShort(o.promo_ends))}</small>` : ''}${tag(o)}</span>`).join('');
       // страница товара в магазине, где он дешевле всего (для связи «в ассортименте» — страница акции или варианта)
       const best = it.offers.find((o) => o.store === it.best_store);
       const open = best && best.url

@@ -18,8 +18,9 @@ const STATUS = { success: 'Успешно', partial: 'Частично', failed:
 const statusBadge = (s) => `<span class="status status--${esc(s || 'none')}">${esc(STATUS[s] || 'Нет данных')}</span>`;
 const TRIGGER = { manual: 'вручную', schedule: 'по расписанию' };
 const LEVEL = { error: 'ошибка', warning: 'предупр.', info: 'инфо' };
-const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', carefood: 'Carefood', galmart: 'Galmart',
+const SOURCE = { magnum: 'Magnum', arbuz: 'Arbuz', astore: 'A-Store', carefood: 'Carefood', galmart: 'Galmart', toimart: 'Toimart',
   technodom: 'Технодом', sulpak: 'Sulpak', whitewind: 'Белый Ветер', evrika: 'Evrika', matching: 'Сопоставление', worker: 'Обработчик', admin: 'Админ-панель', users: 'Пользователи' };
+const STORE_CODES = ['magnum', 'arbuz', 'astore', 'carefood', 'galmart', 'toimart', 'technodom', 'sulpak', 'whitewind', 'evrika'];
 
 function duration(s) {
   if (s == null) return '—';
@@ -116,6 +117,7 @@ const VIEWS = {
   logs: ['Логи', viewLogs],
   matching: ['Сопоставления', viewMatching],
   products: ['Товары', viewProducts],
+  clicks: ['Клики и переходы', viewClicks],
   users: ['Пользователи', viewUsers],
 };
 
@@ -417,7 +419,7 @@ async function viewRuns(box) {
   box.innerHTML = `
     ${head('Запуски сбора', 'История всех запусков парсеров с результатами.')}
     <div class="filters-row">
-      <select class="select" id="f-store"><option value="">Все магазины</option><option value="magnum">Magnum</option><option value="arbuz">Arbuz</option><option value="astore">A-Store</option></select>
+      <select class="select" id="f-store"><option value="">Все магазины</option>${STORE_CODES.map((c) => `<option value="${c}">${esc(SOURCE[c])}</option>`).join('')}</select>
       <select class="select" id="f-status"><option value="">Все статусы</option>${Object.entries(STATUS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
     </div>
     <div class="box" style="padding:6px 8px"><div class="table-wrap" id="runs-table"></div></div>
@@ -583,7 +585,7 @@ async function viewProducts(box) {
     ${head('Товары и сопоставления', 'Поиск предложений магазинов. Откройте карточку, чтобы исправить название, категорию или состав совпадения.')}
     <div class="filters-row">
       <input class="input" id="f-q" placeholder="Название, штрихкод или № карточки">
-      <select class="select" id="f-store"><option value="">Все магазины</option><option value="magnum">Magnum</option><option value="arbuz">Arbuz</option><option value="astore">A-Store</option></select>
+      <select class="select" id="f-store"><option value="">Все магазины</option>${STORE_CODES.map((c) => `<option value="${c}">${esc(SOURCE[c])}</option>`).join('')}</select>
       <select class="select" id="f-matched">
         <option value="">Все</option><option value="yes">Сопоставленные</option><option value="no">Без пары</option><option value="manual">Исправленные вручную</option>
       </select>
@@ -617,6 +619,62 @@ async function viewProducts(box) {
   };
   box.querySelector('#f-q').addEventListener('input', debounce((e) => { f.q = e.target.value.trim(); f.page = 1; load(); }, 400));
   for (const k of ['store', 'matched', 'active']) box.querySelector(`#f-${k}`).addEventListener('change', (e) => { f[k] = e.target.value; f.page = 1; load(); });
+  await load();
+}
+
+// ------------------------------------------------------------------ клики и переходы
+// Все товары сайта с бессрочными счётчиками (services/clicks.py): открытия карточки и переходы в магазины
+async function viewClicks(box) {
+  const f = { q: '', segment: '', only: '', sort: 'card', page: 1 };
+  const PAGE = 50;
+  box.innerHTML = `
+    ${head('Клики и переходы', 'Все товары сайта со счётчиками, которые копятся бессрочно и не удаляются: сколько раз открывали карточку товара (клик по товару в каталоге, поиске, на главной) и сколько раз переходили с неё на сайт магазина. Повтор того же действия в течение 30 секунд, боты и браузеры с включённым «не отслеживать» не учитываются.')}
+    <div class="kpis" id="c-kpis" style="margin-bottom:16px"></div>
+    <div id="c-stores"></div>
+    <div class="filters-row">
+      <input class="input" id="c-q" placeholder="Название, штрихкод или № карточки">
+      <select class="select" id="c-segment"><option value="">Все разделы</option><option value="grocery">Продукты</option><option value="tech">Техника</option></select>
+      <select class="select" id="c-only"><option value="">Все товары</option><option value="clicked">Только с кликами</option></select>
+      <select class="select" id="c-sort"><option value="card">Больше кликов</option><option value="store">Больше переходов</option><option value="recent">Недавние</option><option value="name">По названию</option></select>
+    </div>
+    <div class="box" style="padding:6px 8px"><div class="table-wrap" id="c-table"></div></div>
+    <div class="pager" id="c-pager"></div>`;
+  const zero = (n) => (n ? num(n) : '<span class="faint">0</span>');
+  const load = async () => {
+    const qs = new URLSearchParams({ page: f.page, page_size: PAGE, sort: f.sort });
+    for (const k of ['q', 'segment', 'only']) if (f[k]) qs.set(k, f[k]);
+    const res = await adminApi(`/api/admin/clicks?${qs}`);
+    const t = res.totals;
+    box.querySelector('#c-kpis').innerHTML = `
+      <div class="kpi"><div class="kpi__label">Кликов по товарам</div><div class="kpi__value">${num(t.card_clicks)}</div></div>
+      <div class="kpi"><div class="kpi__label">Переходов в магазины</div><div class="kpi__value">${num(t.store_clicks)}</div></div>
+      <div class="kpi"><div class="kpi__label">Товаров с кликами</div><div class="kpi__value">${num(t.products)}</div></div>
+      <div class="kpi"><div class="kpi__label">Первый учтённый клик</div><div class="kpi__value" style="font-size:16px">${t.since ? esc(dateTime(t.since)) : '—'}</div></div>`;
+    box.querySelector('#c-stores').innerHTML = res.stores.length ? `
+      <div class="notice" style="margin-bottom:16px">${icons.info}<span>Переходы по магазинам: ${res.stores.map((s) => `${esc(SOURCE[s.store] || s.store)} — <b class="num">${num(s.clicks)}</b>`).join(' · ')}</span></div>` : '';
+    const tb = box.querySelector('#c-table');
+    if (!res.items.length) {
+      tb.innerHTML = `<div class="empty"><div class="empty__title">${f.only ? 'Кликов пока нет' : 'Ничего не найдено'}</div><p>${f.only ? 'Счётчики растут, когда посетители открывают карточки товаров и переходят в магазины.' : 'Измените запрос или фильтры.'}</p></div>`;
+    } else {
+      tb.innerHTML = `<table class="table"><thead><tr><th>Товар</th><th>Раздел</th><th class="r">Клики</th><th class="r">Переходы в магазин</th><th>Последнее действие</th></tr></thead><tbody>
+        ${res.items.map((p) => {
+          const last = [p.last_card_at, p.last_store_at].filter(Boolean).sort().pop();
+          const sub = ['#' + p.id, p.category, p.best_price != null ? money(p.best_price) : '',
+            p.merged_into_id ? `объединена с #${p.merged_into_id}` : (p.is_active ? '' : 'нет в продаже')].filter(Boolean);
+          return `<tr class="clickable" data-pid="${p.id}">
+          <td class="wrap">${esc(p.name)}<span class="sub">${sub.map(esc).join(' · ')}</span></td>
+          <td>${p.segment === 'tech' ? 'Техника' : 'Продукты'}</td>
+          <td class="r num">${zero(p.card_clicks)}</td>
+          <td class="r num">${zero(p.store_clicks)}${p.stores.length ? `<span class="sub">${p.stores.map((s) => `${esc(SOURCE[s.store] || s.store)} ${num(s.clicks)}`).join(' · ')}</span>` : ''}</td>
+          <td class="num muted" style="white-space:nowrap">${last ? esc(dateTime(last)) : '—'}</td></tr>`;
+        }).join('')}
+        </tbody></table>`;
+      tb.querySelectorAll('[data-pid]').forEach((tr) => tr.addEventListener('click', () => openProduct(Number(tr.dataset.pid), load)));
+    }
+    pager(box.querySelector('#c-pager'), res.total, (f.page - 1) * PAGE, PAGE, (o) => { f.page = Math.floor(o / PAGE) + 1; load(); });
+  };
+  box.querySelector('#c-q').addEventListener('input', debounce((e) => { f.q = e.target.value.trim(); f.page = 1; load(); }, 400));
+  for (const k of ['segment', 'only', 'sort']) box.querySelector(`#c-${k}`).addEventListener('change', (e) => { f[k] = e.target.value; f.page = 1; load(); });
   await load();
 }
 

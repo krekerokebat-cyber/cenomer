@@ -15,6 +15,7 @@ from .galmart import GalmartScraper
 from .magnum import MagnumScraper
 from .sulpak import SulpakScraper
 from .technodom import TechnodomScraper
+from .toimart import ToimartScraper
 from .whitewind import WhiteWindScraper
 
 SCRAPERS: dict[str, type[BaseScraper]] = {
@@ -23,6 +24,7 @@ SCRAPERS: dict[str, type[BaseScraper]] = {
     AStoreScraper.code: AStoreScraper,
     CarefoodScraper.code: CarefoodScraper,
     GalmartScraper.code: GalmartScraper,
+    ToimartScraper.code: ToimartScraper,
     # Раздел «Техника»
     TechnodomScraper.code: TechnodomScraper,
     SulpakScraper.code: SulpakScraper,

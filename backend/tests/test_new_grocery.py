@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 from app.categories import map_category_slug
-from app.scrapers import carefood, galmart
+from app.scrapers import carefood, galmart, toimart
 from app.scrapers.registry import SCRAPERS
 
 CAREFOOD_MENU = """
@@ -116,5 +117,74 @@ def test_galmart_requires_initial_data():
 
 
 def test_new_stores_are_grocery():
-    for code in ("carefood", "galmart"):
+    for code in ("carefood", "galmart", "toimart"):
         assert code in SCRAPERS and SCRAPERS[code].kind == "grocery"
+
+
+# ---------------------------------------------------------------- Toimart: каталог скидок в PDF
+F = toimart.Frag
+
+# Фрагменты текстового слоя (x, y, кегль, текст) со страниц 1–3 каталога «03.12-16.12»: тени
+# оформления повторяют надписи, цена — под подписями карточки, «-21%» и старая цена — над ценой.
+TOIMART_PAGE = [
+    F(458, 818, 14, "ГАСТРОНОМИЯ"),
+    F(99, 800, 9, "DAN FOOD"), F(99, 800, 9, "DAN FOODDAN FOOD"),
+    F(86, 789, 7, "Шұжық / колбаса"), F(86, 789, 7, "Шұжық / колбаса\n"),
+    F(128, 781, 7, "600 г"), F(75, 774, 7, "СЕРВЕЛАТ КОНСКИЙ "),
+    F(79, 633, 26, "1699"), F(78, 663, 12, "-21%"), F(115, 663, 12, " 2149"),
+    F(213, 798, 9, "ПЕРВОМАЙСКИЕ "), F(227, 789, 9, "ДЕЛИКАТЕСЫ"),
+    F(228, 772, 7, "Шұжык / колбаса"), F(225, 765, 7, " ДОКТОРСКАЯ ВАР"), F(237, 757, 7, "+ГОВЯЖЬЯ ВАР"),
+    F(266, 749, 7, "1+1 шт"),
+    F(220, 631, 26, "2499"), F(219, 662, 12, "-18%"), F(256, 662, 12, " 3049"),
+    # процент на ценнике не сходится с ценами — позиция отбрасывается
+    F(367, 800, 9, "ПАПА МОЖЕТ"), F(368, 789, 7, "Шұжық / колбаса"), F(411, 781, 7, "350 г"),
+    F(361, 633, 26, "1449"), F(359, 663, 12, "-50%"), F(397, 663, 12, " 2125"),
+    # «Хит цена»: значок из отдельных букв, старой цены нет
+    F(108, 373, 9, "МРАМОРНЫЙ"), F(133, 363, 7, "Нан / хлеб"), F(159, 356, 7, "шт"),
+    F(120, 300, 8, "ХХХ"), F(120, 290, 8, "иии"), F(120, 280, 8, "ЦенаЦенаЦена"),
+    F(101, 246, 32.3, "255"),
+    F(293, 29, 18, "3"),
+]
+
+
+def test_toimart_cards_by_position():
+    cards, rejected, header = toimart.read_cards(toimart.dedupe(TOIMART_PAGE))
+    got = {toimart.card_name(c): (c.price, c.old, c.pct) for c in cards}
+    assert got == {
+        "Колбаса DAN FOOD сервелат конский, 600 г": (1699, 2149, 21),
+        "Колбаса Первомайские Деликатесы докторская вар +говяжья вар, 1+1 шт": (2499, 3049, 18),
+        "Хлеб Мраморный, шт": (255, None, None),
+    }
+    assert rejected == 1 and header == "ГАСТРОНОМИЯ"
+    sausage = next(c for c in cards if c.price == 1699)
+    o = toimart.ToimartScraper._offer(sausage, "https://www.toimart.kz/x.pdf", 3, "Каталог скидок",
+                                      date(2026, 12, 3), date(2026, 12, 16))
+    assert o.size.value == 600 and o.discount_pct == 20.9 and o.brand == "DAN FOOD"
+    assert map_category_slug(o.category_raw) == "deli" and o.url.endswith("#page=3")
+    assert o.promo_ends == date(2026, 12, 16) and o.is_available is None
+
+
+def test_toimart_cover_brand_is_not_a_header():
+    # на обложке бренд набран крупно (15 pt), как заголовок раздела, но под ним вплотную подписи карточки
+    frags = toimart.dedupe([
+        F(152, 501, 15, "FANTA"), F(152, 501, 15, "FANTAFANTA"), F(126, 490, 9, "Сусын / напиток"),
+        F(186, 480, 9, "2 л"), F(161, 471, 9, "ORANGE "),
+        F(115, 344, 36.4, "685"), F(103, 387, 16.8, "-26%"), F(160, 387, 16.8, " 921"),
+        F(38, 706, 14, "МЕНШІКТІ ӨНДІРІС / СОБСТВЕННОЕ ПРОИЗВОДСТВО"),
+    ])
+    cards, rejected, header = toimart.read_cards(frags)
+    assert [toimart.card_name(c) for c in cards] == ["Напиток FANTA orange, 2 л"] and rejected == 0
+    assert toimart.ru_part(header) == "СОБСТВЕННОЕ ПРОИЗВОДСТВО"
+
+
+def test_toimart_catalog_list_and_period():
+    html = """<li class="catalog-card"><a href="/catalogs/katalog-skidok">
+        <p class="catalog-card__title title-l3">Каталог скидок</p>
+        <p class="catalog-card__description">03.12-16.12</p></a>
+        <a class="catalog-card__download button" href="/storage/catalogs/2026-12/abc.pdf" download>Скачать</a></li>"""
+    assert toimart.parse_catalogs(html) == [("Каталог скидок", "03.12-16.12", "/storage/catalogs/2026-12/abc.pdf")]
+    assert toimart.parse_period("03.12-16.12", date(2026, 12, 4)) == (date(2026, 12, 3), date(2026, 12, 16))
+    assert toimart.parse_period("24.12-06.01", date(2026, 12, 25)) == (date(2026, 12, 24), date(2027, 1, 6))
+    assert toimart.parse_period("24.12-06.01", date(2027, 1, 2)) == (date(2026, 12, 24), date(2027, 1, 6))
+    assert toimart.parse_period("без дат", date(2026, 12, 4)) == (None, None)
+    assert toimart.collapse("LOLOLO") == "LO" and toimart.collapse("КОМО") == "КОМО"

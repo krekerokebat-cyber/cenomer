@@ -21,6 +21,8 @@ from ..models import (
     MatchSuggestion,
     PriceHistory,
     Product,
+    ProductStat,
+    ProductStoreClick,
     ScrapeRun,
     Store,
     StoreProduct,
@@ -318,6 +320,75 @@ def offers(q: str | None = None, store: str | None = None, matched: str | None =
         d["product_id"] = sp.product_id
         items.append(d)
     return {"items": items, "total": total, "page": page, "pages": (total + page_size - 1) // page_size}
+
+
+CLICK_SORTS = {"card", "store", "recent", "name"}
+
+
+@router.get("/clicks", dependencies=guard)
+def product_clicks(q: str | None = None, segment: str | None = None, only: str | None = None,
+                   sort: str = "card", page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                   session: Session = Depends(get_session)):
+    """Все товары с бессрочными счётчиками: клики по товару на сайте и переходы в магазины
+    (services/clicks.py). Объединённые карточки показываются, только если по ним были клики."""
+    card = func.coalesce(ProductStat.card_clicks, 0)
+    out = func.coalesce(ProductStat.store_clicks, 0)
+    stmt = (select(Product.id, Product.name, Product.is_active, Product.merged_into_id, Product.best_price,
+                   Category.name, Category.segment, card.label("card"), out.label("store"),
+                   ProductStat.last_card_at, ProductStat.last_store_at, ProductStat.first_at)
+            .select_from(Product)
+            .outerjoin(ProductStat, ProductStat.product_id == Product.id)
+            .outerjoin(Category, Category.id == Product.category_id)
+            .where(or_(Product.merged_into_id.is_(None), ProductStat.product_id.is_not(None))))
+    if q and q.strip():
+        q = q.strip()
+        if q.isdigit():
+            stmt = stmt.where(or_(Product.id == int(q), Product.barcode == q))
+        else:
+            # search_text — нормализованный текст карточки (нижний регистр, ё→е), как в поиске на сайте
+            words = (query_variants(q) or [[q.lower()]])[0]
+            stmt = stmt.where(and_(*[Product.search_text.contains(w) for w in words]))
+    if segment == "tech":
+        stmt = stmt.where(Category.segment == "tech")
+    elif segment == "grocery":
+        stmt = stmt.where(or_(Category.segment.is_(None), Category.segment != "tech"))
+    if only == "clicked":
+        stmt = stmt.where(or_(card > 0, out > 0))
+    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    last = func.coalesce(ProductStat.last_store_at, ProductStat.last_card_at)
+    order = {
+        "card": (card.desc(), out.desc(), Product.id),
+        "store": (out.desc(), card.desc(), Product.id),
+        "recent": (last.is_(None), last.desc(), Product.id),
+        "name": (Product.name, Product.id),
+    }[sort if sort in CLICK_SORTS else "card"]
+    rows = session.execute(stmt.order_by(*order).offset((page - 1) * page_size).limit(page_size)).all()
+    ids = [row[0] for row in rows]
+    by_store: dict[int, list] = {}
+    if ids:
+        for pid, code, n in session.execute(
+                select(ProductStoreClick.product_id, ProductStoreClick.store_code, ProductStoreClick.clicks)
+                .where(ProductStoreClick.product_id.in_(ids)).order_by(ProductStoreClick.clicks.desc())):
+            by_store.setdefault(pid, []).append({"store": code, "clicks": n})
+    items = [{
+        "id": pid, "name": name, "is_active": active, "merged_into_id": merged, "best_price": r(best),
+        "category": cat, "segment": seg or "grocery", "card_clicks": int(c or 0), "store_clicks": int(s or 0),
+        "last_card_at": iso(lc), "last_store_at": iso(ls), "first_at": iso(fa), "stores": by_store.get(pid, []),
+    } for pid, name, active, merged, best, cat, seg, c, s, lc, ls, fa in rows]
+
+    sums = session.execute(select(func.coalesce(func.sum(ProductStat.card_clicks), 0),
+                                  func.coalesce(func.sum(ProductStat.store_clicks), 0),
+                                  func.count(), func.min(ProductStat.first_at))).one()
+    stores = [{"store": code, "clicks": int(n)} for code, n in session.execute(
+        select(ProductStoreClick.store_code, func.sum(ProductStoreClick.clicks))
+        .group_by(ProductStoreClick.store_code).order_by(func.sum(ProductStoreClick.clicks).desc()))]
+    backfill = session.get(AppSetting, "clicks_backfilled_at")
+    return {
+        "items": items, "total": total, "page": page, "pages": (total + page_size - 1) // page_size,
+        "totals": {"card_clicks": int(sums[0]), "store_clicks": int(sums[1]), "products": int(sums[2]),
+                   "since": iso(sums[3]), "counting_since": backfill.value if backfill else None},
+        "stores": stores,
+    }
 
 
 @router.get("/products/{product_id}", dependencies=guard)

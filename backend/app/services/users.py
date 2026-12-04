@@ -233,6 +233,8 @@ def record_event(session: Session, model, owner_col, owner_id: int, kind: str, p
         cond = [model.kind == kind, model.created_at >= now - EVENT_DEDUP,
                 model.product_id.is_(None) if product_id is None else model.product_id == product_id,
                 model.query.is_(None) if query is None else model.query == query]
+        if kind == "store_click":  # переход в другой магазин с той же карточки — отдельное действие
+            cond.append(model.store_id.is_(None) if store_id is None else model.store_id == store_id)
     if session.scalar(select(model.id).where(owner_col == owner_id, *cond).limit(1)):
         return False
     session.add(model(**{owner_col.key: owner_id}, kind=kind, product_id=product_id, store_id=store_id,

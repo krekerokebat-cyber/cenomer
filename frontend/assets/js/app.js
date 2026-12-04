@@ -79,8 +79,8 @@ function renderBasketCount() {
 }
 
 // ------------------------------------------------------------------ нижнее меню на телефоне
-// Главные разделы всегда под пальцем: Продукты и Техника (два отдельных раздела сайта), Скидки,
-// Корзина; остальное, в том числе «Сравнение», — в «Ещё».
+// Главные разделы всегда под пальцем: Каталог (продукты, переключатель «Продукты | Техника» над списком),
+// Техника, Скидки, Корзина; остальное, в том числе «Сравнение», — в «Ещё».
 const MORE_KEYS = ['compare', 'promos', 'analytics', 'settings', 'account'];
 
 function moreHTML() {
@@ -106,7 +106,7 @@ function mountTabbar() {
   bar.className = 'tabbar';
   bar.setAttribute('aria-label', 'Разделы');
   bar.innerHTML = `
-    <a class="tabbar__item" href="/catalog" data-link data-nav="catalog">${icons.food}<span>Продукты</span></a>
+    <a class="tabbar__item" href="/catalog" data-link data-nav="catalog">${icons.grid}<span>Каталог</span></a>
     <a class="tabbar__item" href="/tech" data-link data-nav="tech">${icons.device}<span>Техника</span></a>
     <a class="tabbar__item" href="/catalog?sort=discount&amp;min_discount=1" data-link data-nav="discounts">${icons.percent}<span>Скидки</span></a>
     <a class="tabbar__item" href="/basket" data-link data-nav="basket">${icons.cart}<span>Корзина</span><b class="nav__count tabbar__count num" data-basket-count hidden></b></a>
@@ -169,6 +169,18 @@ async function getMeta(force = false) {
 }
 const storeInfo = (code) => (state.meta ? state.meta.stores.find((s) => s.code === code) : null);
 const storeName = (code) => (storeInfo(code) || {}).name || code;
+
+// Все магазины с самой низкой ценой. Сервер хранит один «лучший» магазин, но при равной цене
+// дешевле не он один: «Дешевле» должно стоять у каждого магазина с этой ценой.
+function cheapestStores(p, offers) {
+  const priced = (offers || []).filter((o) => o.price != null && o.is_active !== false);
+  const avail = priced.filter((o) => o.is_available !== false);
+  const pool = avail.length ? avail : priced;
+  if (!pool.length) return p.best_store ? [p.best_store] : [];
+  const lo = p.best_price != null ? p.best_price : Math.min(...pool.map((o) => o.price));
+  const codes = [...new Set(pool.filter((o) => Math.abs(o.price - lo) < 0.005).map((o) => o.store))];
+  return codes.length ? codes : (p.best_store ? [p.best_store] : []);
+}
 
 function latestUpdate(meta) {
   let best = null;
@@ -402,13 +414,15 @@ function cardHTML(p, extra = {}) {
 
   let prices = '';
   if (offers.length >= 2) {
+    const cheap = cheapestStores(p, offers);
+    const where = cheap.length > 2 ? `${cheap.length} магазинах` : listText(cheap.map(storeName));
     prices = offers.map((o) => `
-      <div class="offer-line ${o.store === p.best_store ? 'is-best' : 'is-worse'}">
+      <div class="offer-line ${cheap.includes(o.store) ? 'is-best' : 'is-worse'}">
         <span class="offer-line__store"><i class="store-dot" style="background:${esc(o.store_color)}"></i><span class="offer-line__name">${esc(o.store_name)}</span>${linkTag(o)}</span>
         <span class="offer-line__price num">${o.old_price ? `<s>${money(o.old_price)}</s>` : ''}${o.link && o.link.kind === 'variants' && o.link.count > 1 ? 'от ' : ''}${money(o.price)}</span>
       </div>`).join('');
     prices += p.savings_abs > 0
-      ? `<div class="pcard__save"><span>Выгоднее в ${esc(storeName(p.best_store))}</span><b class="num">−${money(p.savings_abs)} · ${pct(p.savings_pct)}</b></div>`
+      ? `<div class="pcard__save"><span>Выгоднее в ${esc(where)}</span><b class="num">−${money(p.savings_abs)} · ${pct(p.savings_pct)}</b></div>`
       : '<div class="pcard__save"><span>Цена одинаковая</span></div>';
   } else if (best) {
     prices = `
@@ -459,6 +473,7 @@ const STORE_DESC = {
   astore: 'Каталог акций a-store.kz, распознанный с картинок',
   carefood: 'Каталог доставки carefood.kz для Алматы',
   galmart: 'Популярные товары и акции galmart.kz',
+  toimart: 'Каталог скидок toimart.kz (PDF)',
   technodom: 'Интернет-магазин technodom.kz, цены для Алматы',
   sulpak: 'Интернет-магазин sulpak.kz, цены для Алматы',
   whitewind: 'Интернет-магазин shop.kz, цены для Алматы',
@@ -937,10 +952,12 @@ async function viewProduct(id) {
       ? ` Это акция «в ассортименте»: какие вкусы или виды в неё входят, магазин не указывает. Для сравнения взят самый дешёвый из вариантов того же бренда и фасовки в ${viaLink.store_name}.`
       : ` В ${viaLink.store_name} это цена акции «в ассортименте» на тот же бренд и фасовку. Входит ли в неё именно этот вкус или вид, магазин не указывает — уточняйте в магазине.`;
 
-  // Вердикт
+  // Вердикт. При равной цене в нескольких магазинах «дешевле» — все они, а не один выбранный сервером
+  const cheap = cheapestStores(p, active);
   let verdict;
   if (avail.length >= 2 && p.savings_abs > 0) {
-    verdict = { cls: '', title: `Дешевле в ${storeName(p.best_store)} на ${money(p.savings_abs)}`, sub: `Экономия ${pct(p.savings_pct)} по сравнению с ${worst.store_name} (${worst.link && worst.link.kind === 'variants' && worst.link.count > 1 ? 'от ' : ''}${money(worst.price)}).${linkNote}` };
+    const tie = cheap.length >= 2 ? `Одинаковая цена ${money(p.best_price)} в ${cheap.length === 2 ? 'двух магазинах' : `${cheap.length} магазинах`}. ` : '';
+    verdict = { cls: '', title: `Дешевле в ${listText(cheap.map(storeName))} на ${money(p.savings_abs)}`, sub: `${tie}Экономия ${pct(p.savings_pct)} по сравнению с ${worst.store_name} (${worst.link && worst.link.kind === 'variants' && worst.link.count > 1 ? 'от ' : ''}${money(worst.price)}).${linkNote}` };
   } else if (avail.length >= 2) {
     verdict = { cls: '', title: `Цена одинаковая ${avail.length === 2 ? 'в обоих магазинах' : 'во всех магазинах'}`, sub: `${money(p.best_price)} в ${listText(avail.map((o) => o.store_name))}.${linkNote}` };
   } else if (active.length >= 1) {
@@ -968,7 +985,8 @@ async function viewProduct(id) {
   if (p.barcode) facts.push(['Штрихкод', p.barcode]);
 
   const offerHTML = (o) => {
-    const isBest = o.is_active && avail.length >= 2 && o.store === p.best_store && p.savings_abs > 0;
+    const isBest = o.is_active && avail.length >= 2 && cheap.includes(o.store) && p.savings_abs > 0
+      && o.price != null && Math.abs(o.price - p.best_price) < 0.005;
     const info = [];
     if (o.is_active) {
       info.push(o.is_available === true ? 'В наличии' : o.is_available === false ? 'Нет в наличии' : 'Наличие магазин не сообщает');

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_session
 from ..models import Favorite, Notification, Product, Store, User
-from ..services import inflation, recommend, users, visitors
+from ..services import clicks, inflation, recommend, users, visitors
 from ..services.logs import log_event
 from ..timeutil import iso, utcnow
 from . import auth
@@ -296,15 +296,18 @@ def event(body: EventIn, request: Request, session: Session = Depends(get_sessio
     kind = body.kind
     if kind not in users.CLIENT_KINDS:
         return done
-    pid = body.product_id if body.product_id and session.get(Product, body.product_id) else None
+    product = session.get(Product, body.product_id) if body.product_id else None
+    pid = product.id if product else None
     store_id = session.scalar(select(Store.id).where(Store.code == body.store)) if body.store else None
+    store_code = body.store if store_id is not None else None
     query = (body.query or "").strip() if kind == "search" else None
     if (kind in ("view", "store_click", "basket_add") and pid is None) or (kind == "search" and not query):
         return done
     if kind == "visit":
         pid = store_id = None
     if user is not None:
-        users.log_user_event(session, user, kind, product_id=pid, store_id=store_id, query=query)
+        if users.log_user_event(session, user, kind, product_id=pid, store_id=store_id, query=query) and product:
+            clicks.bump(session, kind, product, store_code)
         session.commit()
         return done
 
@@ -320,7 +323,8 @@ def event(body: EventIn, request: Request, session: Session = Depends(get_sessio
         visitor, token = visitors.create(session, request.headers.get("user-agent"))
         done.set_cookie(visitors.VISITOR_COOKIE, token, httponly=True, samesite="lax", secure=settings.cookie_secure,
                         max_age=visitors.VISITOR_DAYS * 86400, path="/")
-    visitors.log_guest_event(session, visitor, kind, product_id=pid, store_id=store_id, query=query)
+    if visitors.log_guest_event(session, visitor, kind, product_id=pid, store_id=store_id, query=query) and product:
+        clicks.bump(session, kind, product, store_code)
     session.commit()
     return done
 

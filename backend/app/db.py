@@ -119,3 +119,9 @@ def init_db() -> None:
     with session_scope() as s:
         ensure_categories(s)
         ensure_stores(s)
+    from .services.clicks import backfill_once
+    try:
+        with session_scope() as s:  # счётчики кликов: один раз переносятся из журнала действий
+            backfill_once(s)
+    except Exception as exc:  # сайт и сборщик стартовали одновременно — перенос уже сделал другой процесс
+        log.warning("Перенос журнала в счётчики кликов пропущен: %s", exc)
